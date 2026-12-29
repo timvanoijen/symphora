@@ -1,0 +1,152 @@
+# Symphora: the plan
+
+Written 2026-12-29 from a shared ChatGPT conversation. That copy held ChatGPT's answers but almost none of Tim's own messages, so "settled" below often means "ChatGPT's reply shows Tim proposed or accepted it". Items marked **[proposal]** are Claude's additions and are not yet agreed.
+
+## Status and next step
+
+Agreed so far: the settled decisions and the tracker, controller and training design below. No feature code exists yet.
+
+Next: design the annotation tool with Tim (milestone 1), starting from "First steps, within milestone 1". The first code step is replacing the empty `backend` module with `core`.
+
+## Vision
+
+A virtual orchestra that follows a soloist. A musician plays the solo part of a concerto on an acoustic instrument into a microphone. The app works out where they are in the piece and plays the orchestra along with them, following rubato, fermatas, pauses and cadenzas.
+
+The accompaniment comes from a real recording, eventually split automatically into soloist and orchestra. Separation is an existing technology; the distinguishing part is following an expressive performance.
+
+Target user: the expressive classical musician, not metronomic or pop playing. First test piece: Chopin, Piano Concerto No. 2.
+
+## How it works
+
+Preparation, once per piece:
+
+    recording -> separation -> solo stem -> features (CQT) = the reference
+                            -> orchestra stem              = the accompaniment
+
+Live:
+
+    microphone -> features -> tracker -> position, tempo, confidence
+                                      -> follower (decides) -> time-stretched orchestra -> headphones
+
+## Settled decisions
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Input | Microphone audio. No MIDI and no transcription, not even internally | Must work for any acoustic instrument |
+| Method | Compare live audio with a reference recording of the solo part | No score needed |
+| Coordinate | Continuous musical position: measure + fraction (42.5 is halfway through measure 42) | Shared by all performances, whatever their duration |
+| Annotation | A human marks position against audio time at every count, and nothing else. No labels for fermata, rubato or cadenza | Those show up in the timing; keeps data collection simple |
+| Tracker | One LSTM shared by all pieces, trained directly on annotated pairs of performances. Input: live CQT plus a window of reference CQT around the estimated position. Output: relative position (offset in the window) and relative speed | Bounded computation; fits references of any length |
+| No DTW tracker first | Go straight to the LSTM (Tim, 2026-12-29) | Learning to work with LSTMs is itself a goal of the project |
+| Lost position | A separate global search, using conventional matching (cross-correlation or DTW) at first | "Where am I?" and "where am I going?" are different problems |
+| CNN encoder | Not in the first version | Add only if experiments show raw CQT falls short |
+| Training data | Several annotated real performances, multiplied by synthetic tempo changes with transformed labels, plus noise and room effects | Accurate labels at little cost |
+| Evaluation | On whole performances by pianists absent from training, synthetic versions included | Otherwise the scores mislead |
+| Control | The tracker only publishes estimates. A separate PD-type controller with tunable parameters turns them into the orchestra's playing speed | One bad estimate must not make the orchestra jump |
+| Audio callback | Never runs the model, blocks or allocates | Avoids glitches |
+| Source separation | Late, offline, replaceable | Otherwise failures cannot be traced to their cause |
+| First version | Local desktop app with files on disk. No server, database or Docker | Nothing needs them yet |
+| Languages | As much Kotlin as possible; Rust for real-time audio; Python for machine learning | Tim's preference, plus each ecosystem's strength |
+
+Intended stack: Compose Desktop; Rust with CPAL and a lock-free ring buffer; PyTorch exported to ONNX and run with ONNX Runtime on the JVM; Rubber Band for time stretching; Demucs or similar for separation.
+
+### Considered and dropped or postponed
+
+- Predicting an absolute timestamp directly.
+- Attention over the complete reference; replaced by the sliding window.
+- A contrastively trained CNN, as one embedding per passage or as an embedding sequence. This is the first thing to revisit if raw CQT falls short.
+- Klarinet or PortAudio for audio; replaced by Rust with CPAL.
+- C++ with JUCE; only attractive for plugin hosting or DAW-like features.
+
+## Gaps and corrections [proposal]
+
+1. **The orchestra sometimes leads.** During orchestral passages the soloist is silent and there is nothing to track; Chopin 2 opens with a long one. Because the controller always outputs a speed, the orchestra can simply keep playing, easing back to 1.0 while the reference solo part is silent. It must still wait for a late entry.
+2. **Chopin 2 is a poor cadenza test.** ChatGPT credits it with substantial cadenzas, but it has no big traditional one. It is still a good rubato test. Pick another piece for cadenzas.
+3. **The network cannot output measure numbers.** It only hears audio. It should predict an offset inside the reference window; the reference's annotations convert that to a musical position. As a result, a new piece needs no annotation when both stems come from the same recording.
+4. **Training can teach a shortcut.** If the reference window is always centred on the right answer, the network learns to say "centre". Windows need random offsets, and training must include the tracker's own errors feeding into its next window.
+5. **Do not pair a recording with its own stretched copy only.** Matching identical sound is too easy. Use different performances for reference and live wherever possible.
+6. **Compare with doing nothing.** Always report the score of "offset 0, speed 1.0" next to the LSTM's. A network that does not clearly beat it is not listening.
+7. **Features have latency.** A standard CQT needs roughly half a second of audio for the lowest piano notes. The live version needs shorter windows in the bass. The chat's 10-20 frames per second also means steps of 50-100 ms: fine for tracking, too coarse for tight ensemble without prediction in between.
+8. **Training and live features must match.** Computing them with librosa in training and other code live invites silent errors. Write one specification with shared test files that every implementation must reproduce.
+9. **Annotations need care.** A fermata only appears as a standstill if its start and end are both marked at the same position. Written repeats need unrolled measure numbers, so that a position occurs once. Clicking adds human reaction time, so marks must be easy to nudge.
+10. **Licences.** Rubber Band is GPL or paid, which matters if Symphora is distributed closed-source; Signalsmith Stretch is a permissive alternative to compare. Commercial recordings stay out of git, and their use in a distributed product needs checking.
+11. **Android affects the Rust link.** JNI works on both desktop and Android; Java's newer native-call API does not exist on Android. JNI is therefore the likely choice, and does not require a newer JDK.
+
+## Tracker and controller, first version (agreed 2026-12-29)
+
+For reference A and live performance B, both marked at every count, at live time t:
+
+- `p` = musical position of B at t; `r` = the time at which A reaches p.
+- `c` = r + a random error; the reference window is cut around c.
+- Targets: offset = r - c, and speed = how fast r advances per second of live time, smoothed over a few counts because clicks are imprecise.
+
+Example: at 60.0 s, B is at count 84, which A reaches at 52.0 s. The window is cut around a wrong guess of 51.2 s. The targets are offset +0.8 s and, if B plays slightly slower there, speed 0.9. The LSTM then moves to the next live frame and keeps its memory.
+
+The window has a fixed length in seconds (start with 4 before and 4 after), not measures, so the input size is constant and an imported piece needs no annotation. The next window follows the tracker's own estimate, not the orchestra's position.
+
+    orchestra speed = estimated speed + Kp * error + Kd * rate of change of error
+    error           = estimated soloist position - orchestra position
+
+Train the LSTM first, then tune Kp and Kd in simulation on timing error and smoothness. Start with Kd = 0: the estimated speed already supplies most of what the D term would add.
+
+If both were trained together, one could hide the other's mistakes.
+
+### Training
+
+- Every pair of performances works in both directions: 5 performances give 20 combinations. Tempo-stretched copies add more, and need enough variation that always answering "speed 1.0" fails.
+- Keep one pianist entirely out of training, stretched copies included, as the test.
+- Begin with windows cut around the true position plus a random error. Later, let the network run on its own estimates, as it will live, so that it learns to recover from its own drift.
+
+### First experiment
+
+One short solo piece of 2-3 minutes in 3-5 performances, annotated at every count.
+
+1. Check that the LSTM can learn one pair by heart. If not, something is broken.
+2. Train on all pairs except the held-out pianist.
+3. Test on that pianist, next to the score of always answering "offset 0, speed 1.0".
+
+## Repository structure [proposal]
+
+| Folder | Contents | When |
+|---|---|---|
+| `core` | Pure Kotlin: musical positions, time maps, annotation format, later the follower | Now |
+| `desktop` | Compose app: first the annotation tool, later the accompanist | Now |
+| `ml` | Python: features, synthetic data, tracker, evaluation, export | Milestone 2 |
+| `annotations` | Annotation JSON, committed: small and costly to recreate | Milestone 1 |
+| `data` | Recordings, stems, features; ignored by git | Milestone 1 |
+| `engine` | Rust audio input, output and stretching | Milestone 6 |
+| `android`, `backend` | Only when there is a concrete need | Later |
+
+The annotation tool is Kotlin here, where the chat suggested Python with PySide6. It fits the Kotlin preference, and its waveform, playback and project code carry over into the final app. The modules exchange files, so Python and Kotlin never need to call each other.
+
+## Milestones [proposal]
+
+Each ends in something that can be run and judged.
+
+1. **Annotation tool.** Load a WAV, play and seek, mark positions with a key, correct them, save and reload. Done when the 3-5 performances for the first experiment are annotated.
+2. **Dataset and evaluation.** Turn annotated pairs into training examples, and replay a recording as if live to report the error in milliseconds and beats, including how often tracking gets lost.
+3. **LSTM tracker, offline.** Synthetic data, training, evaluation on unseen pianists. Start with short passages, then add rubato, pauses, repeated themes and full movements while keeping the easy examples. First check that it can learn a single pair by heart, then add data.
+4. **Offline accompaniment.** Render the orchestra to a file from the tracked positions and listen. Tests the musical result before any real-time work.
+5. **Live tracking display.** Microphone in, position on screen, no accompaniment.
+6. **Live accompaniment.** Rust engine, time stretching, follower states: LEADING, FOLLOWING, WAITING, LOST, RESYNCHRONIZING.
+7. **Automatic separation** of soloist and orchestra.
+8. **Product.** Import workflow, device selection, packaging, possibly Android.
+
+### First steps, within milestone 1
+
+1. `core`: musical position, annotation file format, and the time map that converts between seconds and position, with tests for standstills.
+2. `desktop`: open a WAV, play, pause, seek.
+3. `desktop`: mark a position with a key; list, save and reload marks.
+4. `desktop`: waveform with draggable marks and slower playback.
+
+## Open questions
+
+- **Starting repertoire.** Solo piano pieces would avoid needing separated stems, and public datasets such as MAESTRO and ASAP may offer many performances with alignments ready-made (contents and non-commercial terms to be verified). The first experiment uses a short solo piece; which one, and from which recordings?
+- **MIDI-derived labels.** Those datasets' alignments come from MIDI. Is that acceptable for training labels only, with the product staying audio-only?
+- **Concerto source.** Where do clean solo and orchestra tracks for Chopin 2 come from before separation exists?
+- **Ambition.** Personal tool, open source or commercial? Decides which licences and datasets are usable.
+- **Platforms.** Windows only at first, or also macOS and Linux?
+
+## Further reading named in the chat (not yet reviewed)
+
+ACCompanion (JKU Linz, IJCAI): an accompanist working on MIDI. Cross-Version Audio Representation Learning (AudioLabs Erlangen, 2023). Supervised Contrastive Learning from Weakly-Labeled Audio Segments (ICML 2025).
