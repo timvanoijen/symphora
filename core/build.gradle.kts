@@ -1,6 +1,6 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
-    application
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {
@@ -8,11 +8,8 @@ kotlin {
 }
 
 dependencies {
+    implementation(libs.serialization.json)
     testImplementation(kotlin("test"))
-}
-
-application {
-    mainClass = "symphora.backend.MainKt"
 }
 
 tasks.test {

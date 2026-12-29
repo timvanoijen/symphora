@@ -1,0 +1,94 @@
+package symphora.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PieceTest {
+    private val empty = Piece("Test").addTrack(Track("a", "A", "a.wav")).addTrack(Track("b", "B", "b.wav"))
+    private val bounded = empty
+        .placeBoundary("a", START, 1.0)!!.placeBoundary("a", END, 11.0)!!
+        .placeBoundary("b", START, 2.0)!!.placeBoundary("b", END, 22.0)!!
+
+    @Test
+    fun `time map is linear between points and runs at equal speed outside`() {
+        val map = bounded.mapBetween("a", "b")
+        assertEquals(12.0, map(6.0), 1e-9)
+        assertEquals(1.5, map(0.5), 1e-9)
+        assertEquals(23.0, map(12.0), 1e-9)
+        for (t in listOf(0.0, 1.0, 3.3, 11.0, 15.0)) assertEquals(t, map.inverse()(map(t)), 1e-9)
+        assertEquals(5.0, empty.mapBetween("a", "b")(5.0))
+    }
+
+    @Test
+    fun `adding a mark places it in both tracks without changing the alignment`() {
+        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        assertEquals(listOf(START, id, END), piece.marks.map { it.id })
+        assertEquals(12.0, piece.track("b").times.getValue(id), 1e-9)
+        val adjusted = piece.moveMark("b", id, 10.0)
+        assertEquals(6.0, adjusted.mapBetween("a", "b")(3.5), 1e-9)
+    }
+
+    @Test
+    fun `a new mark is only suggested in a partner without shared marks around it`() {
+        val (piece, id) = empty.addMark("a", 6.0, "b")!!
+        assertTrue(id !in piece.track("b").times)
+        assertEquals(false, piece.shownMarks("b").single().placed)
+    }
+
+    @Test
+    fun `marks missing in a track are shown where they are expected`() {
+        val (piece, id) = bounded.addMark("a", 6.0)!!
+        val shown = piece.shownMarks("b").single { it.mark.id == id }
+        assertEquals(false, shown.placed)
+        assertEquals(12.0, shown.time, 1e-9)
+    }
+
+    @Test
+    fun `new marks are ordered around marks this track does not have yet`() {
+        val (one, first) = bounded.addMark("a", 6.0)!!
+        val (two, second) = one.addMark("b", 14.0)!!
+        assertEquals(listOf(START, first, second, END), two.marks.map { it.id })
+    }
+
+    @Test
+    fun `a moved mark stops at its neighbours`() {
+        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        assertEquals(11.0 - MIN_GAP, piece.moveMark("a", id, 99.0).track("a").times.getValue(id), 1e-9)
+        assertEquals(1.0 + MIN_GAP, piece.moveMark("a", id, -5.0).track("a").times.getValue(id), 1e-9)
+    }
+
+    @Test
+    fun `impossible places are refused`() {
+        assertNull(bounded.addMark("a", 0.5))
+        assertNull(bounded.addMark("a", 12.0))
+        assertNull(bounded.addMark("a", 1.001))
+        assertNull(bounded.placeBoundary("a", START, 12.0))
+        assertNotNull(bounded.placeBoundary("a", START, 3.0))
+    }
+
+    @Test
+    fun `measures never go backwards but may stand still`() {
+        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val numbered = piece.setMeasure(START, 1.0)!!.setMeasure(id, 4.0)!!
+        assertNull(numbered.setMeasure(END, 3.0))
+        assertNotNull(numbered.setMeasure(END, 4.0))
+    }
+
+    @Test
+    fun `removing a mark removes its times`() {
+        val piece = bounded.removeMark(END)
+        assertTrue(piece.tracks.none { END in it.times })
+    }
+
+    @Test
+    fun `survives saving and loading and rejects damaged order`() {
+        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val json = piece.setMeasure(id, 42.5)!!.toJson()
+        assertEquals(piece.setMeasure(id, 42.5), Piece.fromJson(json))
+        assertFailsWith<IllegalArgumentException> { Piece.fromJson(json.replace("11.0", "0.1")) }
+    }
+}

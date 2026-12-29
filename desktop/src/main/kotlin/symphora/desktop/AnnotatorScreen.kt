@@ -1,0 +1,192 @@
+package symphora.desktop
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+fun AnnotatorScreen(state: Annotator, chooseFiles: () -> Unit) {
+    LaunchedEffect(state.isPlaying) {
+        while (state.isPlaying) withFrameNanos { state.tick() }
+    }
+    Row(Modifier.fillMaxSize().background(Colors.background)) {
+        Sidebar(state, chooseFiles)
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Toolbar(state)
+            Overview(state)
+            Ruler(state)
+            val upper = state.upper
+            if (upper == null) {
+                val hint = if (state.piece == null) "Open or create a piece on the left." else "Add recordings of this piece, or drop audio files here."
+                Label(hint, Modifier.weight(1f).padding(24.dp), Colors.faint)
+            } else {
+                LaneTitle(state, upper, "Upper")
+                key("upper") { Lane(state, upper, Colors.upper, Modifier.weight(1f).fillMaxWidth()) }
+                state.lower?.let { lower ->
+                    LaneTitle(state, lower, "Lower, stretched to the upper track")
+                    key("lower") { Lane(state, lower, Colors.lower, Modifier.weight(1f).fillMaxWidth()) }
+                }
+            }
+            StatusBar(state)
+        }
+    }
+}
+
+@Composable
+private fun Sidebar(state: Annotator, chooseFiles: () -> Unit) {
+    Column(
+        Modifier.width(230.dp).fillMaxHeight().background(Colors.panel).verticalScroll(rememberScrollState()).padding(10.dp),
+        Arrangement.spacedBy(6.dp),
+    ) {
+        Label("Pieces", color = Colors.faint)
+        for (id in state.pieces) {
+            Button(id, chosen = id == state.pieceId, modifier = Modifier.fillMaxWidth()) { state.openPiece(id) }
+        }
+        Field(state, "", "New piece, then Enter", Modifier.fillMaxWidth(), clearOnEnter = true) { state.createPiece(it) }
+
+        val piece = state.piece ?: return@Column
+        Spacer(Modifier.height(10.dp))
+        Label("Tracks", color = Colors.faint)
+        for (track in piece.tracks) {
+            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
+                Label(track.name, lines = 2)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button("Upper", chosen = state.upper == track.id) { state.showUpper(track.id) }
+                    Button("Lower", chosen = state.lower == track.id) { state.showLower(track.id) }
+                    Button("Remove") { state.removeTrack(track.id) }
+                }
+                Label("${track.times.size} of ${piece.marks.size} marks", color = Colors.faint, size = 11.sp)
+            }
+        }
+        Button("Add recordings…", enabled = state.busy == null, modifier = Modifier.fillMaxWidth(), onClick = chooseFiles)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Toolbar(state: Annotator) {
+    FlowRow(
+        Modifier.fillMaxWidth().background(Colors.panel).padding(8.dp),
+        Arrangement.spacedBy(5.dp),
+        Arrangement.spacedBy(5.dp),
+    ) {
+        Button(if (state.isPlaying) "Pause (Space)" else "Play (Space)", chosen = state.isPlaying) { state.togglePlay() }
+        for (speed in listOf(0.5, 0.75, 1.0)) Button("${(speed * 100).toInt()}%", chosen = state.speed == speed) { state.changeSpeed(speed) }
+        Button("Loop segment (L)") { state.loopSegment() }
+        Button("Loop around mark (P)", enabled = state.selectedMark != null) { state.loopAroundMark() }
+        if (state.lower != null) {
+            Spacer(Modifier.width(8.dp))
+            for (hear in Hear.entries) {
+                Button("Hear " + hear.name.lowercase(), chosen = state.hear == hear) { state.hear = hear }
+            }
+            Button("Left/right ear", chosen = state.splitEars) { state.splitEars = !state.splitEars }
+        }
+        Spacer(Modifier.width(8.dp))
+        Button("Start (S)") { state.markStart() }
+        Button("End (E)") { state.markEnd() }
+        Button("Add mark (M)") { state.addMarkAtPlayhead() }
+        Button("Place next (N)") { state.placeNext() }
+        Button("Delete mark (Del)", enabled = state.selectedMark != null) { state.removeSelected() }
+        Spacer(Modifier.width(8.dp))
+        Button("Undo (Ctrl+Z)") { state.undo() }
+        Button("Fit (F)") { state.fit() }
+    }
+}
+
+@Composable
+private fun LaneTitle(state: Annotator, trackId: String, role: String) {
+    val name = state.piece?.tracks?.firstOrNull { it.id == trackId }?.name ?: return
+    val active = state.active == trackId
+    val suffix = if (state.clips[trackId] == null) " · loading…" else if (active) " · new marks go here" else ""
+    Label("$role: $name$suffix", Modifier.fillMaxWidth().padding(8.dp, 4.dp), if (active) Colors.text else Colors.faint, 12.sp)
+}
+
+@Composable
+private fun StatusBar(state: Annotator) {
+    Row(
+        Modifier.fillMaxWidth().background(Colors.panel).padding(8.dp),
+        Arrangement.spacedBy(10.dp),
+        Alignment.CenterVertically,
+    ) {
+        Label(clock(state.playhead), Modifier.width(64.dp))
+        val mark = state.piece?.marks?.firstOrNull { it.id == state.selectedMark }
+        if (mark != null) {
+            val measure = mark.measure?.toString()?.removeSuffix(".0") ?: ""
+            Label("Measure of mark:")
+            key(mark.id) { Field(state, measure, "e.g. 42.5", Modifier.width(80.dp)) { state.setMeasure(it) } }
+        }
+        val help = if (mark == null) {
+            "Double-click: add mark · Drag a mark: move it · Drag elsewhere: loop that part · Wheel: zoom · Shift+wheel: scroll"
+        } else {
+            "Drag or , and . : move mark (Shift: finer) · Enter: accept a dashed mark · Esc: deselect"
+        }
+        val message = state.busy ?: state.message
+        Label(message ?: help, Modifier.weight(1f), if (message == null) Colors.faint else Colors.selected, lines = 4)
+    }
+}
+
+/** Handles a shortcut; returns whether the key was one. */
+fun shortcut(state: Annotator, event: KeyEvent): Boolean {
+    if (state.isTyping || event.type != KeyEventType.KeyDown) return false
+    val fine = event.isShiftPressed
+    if (event.isCtrlPressed) {
+        when (event.key) {
+            Key.Z -> if (fine) state.redo() else state.undo()
+            Key.Y -> state.redo()
+            else -> return false
+        }
+        return true
+    }
+    when (event.key) {
+        Key.Spacebar -> state.togglePlay()
+        Key.S -> state.markStart()
+        Key.E -> state.markEnd()
+        Key.M -> state.addMarkAtPlayhead()
+        Key.N -> state.placeNext()
+        Key.L -> state.loopSegment()
+        Key.P -> state.loopAroundMark()
+        Key.F -> state.fit()
+        Key.Enter -> state.acceptSelected()
+        Key.Delete, Key.Backspace -> state.removeSelected()
+        Key.Comma -> state.nudgeSelected(if (fine) -0.001 else -0.01)
+        Key.Period -> state.nudgeSelected(if (fine) 0.001 else 0.01)
+        Key.DirectionLeft -> state.seek(state.playhead - if (fine) 0.1 else 1.0)
+        Key.DirectionRight -> state.seek(state.playhead + if (fine) 0.1 else 1.0)
+        Key.DirectionUp -> state.upper?.let { state.active = it }
+        Key.DirectionDown -> state.lower?.let { state.active = it }
+        Key.Escape -> {
+            state.cancelDrag()
+            state.selectedMark = null
+            state.loopOver(null)
+        }
+        else -> return false
+    }
+    return true
+}

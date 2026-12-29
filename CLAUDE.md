@@ -12,9 +12,8 @@ Use the Gradle wrapper (`.\gradlew.bat` in PowerShell, `./gradlew` in Git Bash):
 
 ```
 ./gradlew build                  # compile everything and run all tests
-./gradlew :backend:test          # tests of one module
-./gradlew :backend:test --tests "symphora.backend.MainTest"   # a single test class
-./gradlew :backend:run           # run the backend
+./gradlew :core:test             # tests of one module
+./gradlew :core:test --tests "symphora.core.PieceTest"   # a single test class
 ./gradlew :desktop:run           # open the desktop app (blocks until the window is closed)
 ```
 
@@ -22,10 +21,14 @@ No linter is configured yet.
 
 ## Structure
 
-A Gradle multi-module monorepo. The modules do not depend on each other yet.
+A Gradle multi-module monorepo. `desktop` depends on `core`.
 
-- `backend`: plain Kotlin/JVM application. No web framework has been chosen yet.
-- `desktop`: Compose Multiplatform desktop app.
+- `core`: pure Kotlin. Pieces, tracks and marks, the time map between tracks, and the annotation JSON format.
+- `desktop`: Compose Multiplatform desktop app, now the annotation tool. `Annotator` holds all state and actions, `AnnotatorScreen` and `Lane` draw it, `audio/` decodes, stretches and plays.
+
+The app keeps annotations in `annotations/` (to be committed) and recordings in `data/` (ignored by git). `AnnotatorTest` drives the real screen with mouse events and writes pictures to `desktop/build/screenshots`.
+
+The playback thread must not read `derivedStateOf` values: computing them on two threads leaves the UI with stale ones.
 
 Plugin and dependency versions live in `gradle/libs.versions.toml`. Both modules use a JDK 17 toolchain.
 

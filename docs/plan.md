@@ -4,9 +4,9 @@ Written 2026-12-29 from a shared ChatGPT conversation. That copy held ChatGPT's 
 
 ## Status and next step
 
-Agreed so far: the settled decisions and the tracker, controller and training design below. No feature code exists yet.
+Agreed so far: the settled decisions and the tracker, controller and training design below.
 
-Next: design the annotation tool with Tim (milestone 1), starting from "First steps, within milestone 1". The first code step is replacing the empty `backend` module with `core`.
+The first version of the annotation tool exists (see "Annotation tool"). Next: Tim tries it on real recordings, then annotates the 3-5 performances for the first experiment, which completes milestone 1.
 
 ## Vision
 
@@ -35,7 +35,7 @@ Live:
 | Input | Microphone audio. No MIDI and no transcription, not even internally | Must work for any acoustic instrument |
 | Method | Compare live audio with a reference recording of the solo part | No score needed |
 | Coordinate | Continuous musical position: measure + fraction (42.5 is halfway through measure 42) | Shared by all performances, whatever their duration |
-| Annotation | A human marks position against audio time at every count, and nothing else. No labels for fermata, rubato or cadenza | Those show up in the timing; keeps data collection simple |
+| Annotation | A human marks the same musical moments in every performance, and nothing else. Start and end first, then marks in between wherever linear interpolation is audibly off (Tim, 2026-12-29; this replaces marking every count). No labels for fermata, rubato or cadenza | Those show up in the timing; keeps data collection simple |
 | Tracker | One LSTM shared by all pieces, trained directly on annotated pairs of performances. Input: live CQT plus a window of reference CQT around the estimated position. Output: relative position (offset in the window) and relative speed | Bounded computation; fits references of any length |
 | No DTW tracker first | Go straight to the LSTM (Tim, 2026-12-29) | Learning to work with LSTMs is itself a goal of the project |
 | Lost position | A separate global search, using conventional matching (cross-correlation or DTW) at first | "Where am I?" and "where am I going?" are different problems |
@@ -74,7 +74,7 @@ Intended stack: Compose Desktop; Rust with CPAL and a lock-free ring buffer; PyT
 
 ## Tracker and controller, first version (agreed 2026-12-29)
 
-For reference A and live performance B, both marked at every count, at live time t:
+For reference A and live performance B, sharing marks that are dense enough to interpolate between, at live time t:
 
 - `p` = musical position of B at t; `r` = the time at which A reaches p.
 - `c` = r + a random error; the reference window is cut around c.
@@ -99,11 +99,22 @@ If both were trained together, one could hide the other's mistakes.
 
 ### First experiment
 
-One short solo piece of 2-3 minutes in 3-5 performances, annotated at every count.
+One short solo piece of 2-3 minutes in 3-5 performances, annotated until each pair sounds aligned.
 
 1. Check that the LSTM can learn one pair by heart. If not, something is broken.
 2. Train on all pairs except the held-out pianist.
 3. Test on that pianist, next to the score of always answering "offset 0, speed 1.0".
+
+## Annotation tool (first version, 2026-12-29)
+
+Requirements from Tim: load several tracks of one piece easily, mark start and end intuitively, and compare two annotated tracks by eye and ear, adding and dragging marks where the alignment is not good enough.
+
+- A **mark** is a moment in the music and belongs to the piece; each track stores only the second at which it is heard. Two tracks are aligned linearly between the marks they share.
+- The lower track is drawn and played stretched onto the upper one, at unchanged pitch. The played sound can be about 12 ms off, so judge finer detail by the waveform.
+- A mark that a track still lacks is shown dashed where it is expected; it counts only once a human places or accepts it.
+- The **measure** of a mark is optional. The tracker needs only the correspondence between tracks; measures are for people, and can be filled in later. A standstill is two marks with the same measure.
+- Imported recordings are decoded once to `data/<piece>/<track>.wav`, and times refer to that file. MP3 decoders disagree by tens of milliseconds about where a recording begins, so the Python code must read the same WAV.
+- Annotations are saved after every change to `annotations/<piece>.json`.
 
 ## Repository structure [proposal]
 
@@ -123,7 +134,7 @@ The annotation tool is Kotlin here, where the chat suggested Python with PySide6
 
 Each ends in something that can be run and judged.
 
-1. **Annotation tool.** Load a WAV, play and seek, mark positions with a key, correct them, save and reload. Done when the 3-5 performances for the first experiment are annotated.
+1. **Annotation tool.** First version built, see "Annotation tool". Done when the 3-5 performances for the first experiment are annotated.
 2. **Dataset and evaluation.** Turn annotated pairs into training examples, and replay a recording as if live to report the error in milliseconds and beats, including how often tracking gets lost.
 3. **LSTM tracker, offline.** Synthetic data, training, evaluation on unseen pianists. Start with short passages, then add rubato, pauses, repeated themes and full movements while keeping the easy examples. First check that it can learn a single pair by heart, then add data.
 4. **Offline accompaniment.** Render the orchestra to a file from the tracked positions and listen. Tests the musical result before any real-time work.
@@ -131,13 +142,6 @@ Each ends in something that can be run and judged.
 6. **Live accompaniment.** Rust engine, time stretching, follower states: LEADING, FOLLOWING, WAITING, LOST, RESYNCHRONIZING.
 7. **Automatic separation** of soloist and orchestra.
 8. **Product.** Import workflow, device selection, packaging, possibly Android.
-
-### First steps, within milestone 1
-
-1. `core`: musical position, annotation file format, and the time map that converts between seconds and position, with tests for standstills.
-2. `desktop`: open a WAV, play, pause, seek.
-3. `desktop`: mark a position with a key; list, save and reload marks.
-4. `desktop`: waveform with draggable marks and slower playback.
 
 ## Open questions
 

@@ -1,0 +1,242 @@
+package symphora.desktop
+
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerEventType
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
+import javax.sound.sampled.AudioFileFormat
+import javax.sound.sampled.AudioFormat
+import javax.sound.sampled.AudioInputStream
+import javax.sound.sampled.AudioSystem
+import kotlin.coroutines.CoroutineContext
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import org.jetbrains.skia.Image
+import symphora.core.END
+import symphora.core.Piece
+import symphora.core.START
+
+/** Drives the real screen, without a window, with two artificial performances of the same notes. */
+class AnnotatorTest {
+    private val folder = Files.createTempDirectory("symphora").toFile()
+    private val files = PieceFiles(folder)
+    private val tasks = ConcurrentLinkedQueue<Runnable>()
+
+    /** Runs on the thread of the test, whenever it draws a frame, like the UI thread of the app. */
+    private val uiThread = object : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks += block
+        }
+    }
+    private val state = Annotator(files, CoroutineScope(uiThread))
+    private val scene = ImageComposeScene(1400, 800) { AnnotatorScreen(state) {} }
+    private var clock = 0L
+
+    // The second performance starts later and slows down halfway.
+    private val firstNotes = List(17) { 1.0 + it * 0.5 }
+    private val secondNotes = List(17) { 2.0 + it * 0.5 + maxOf(0, it - 8) * 0.25 }
+
+    @AfterTest
+    fun cleanUp() {
+        state.stop()
+        scene.close()
+        folder.deleteRecursively()
+    }
+
+    private fun performance(name: String, notes: List<Double>, seconds: Int): File {
+        val bytes = ByteArray(seconds * 44100 * 2)
+        for (i in 0 until seconds * 44100) {
+            val time = i / 44100.0
+            val note = notes.indexOfLast { it <= time }
+            if (note < 0) continue
+            val value = (14000 * exp(-5 * (time - notes[note])) * sin(2 * PI * (300 + 40 * note) * time)).toInt()
+            bytes[2 * i] = value.toByte()
+            bytes[2 * i + 1] = (value shr 8).toByte()
+        }
+        val format = AudioFormat(44100f, 16, 1, true, false)
+        return File(folder, "$name.wav").also {
+            AudioSystem.write(AudioInputStream(ByteArrayInputStream(bytes), format, seconds * 44100L), AudioFileFormat.Type.WAVE, it)
+        }
+    }
+
+    private fun frame(): Image {
+        while (true) (tasks.poll() ?: break).run()
+        return scene.render(clock.also { clock += 16_000_000 })
+    }
+
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 20_000_000_000
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "Timed out waiting for $what: ${state.message}" }
+            Thread.sleep(10)
+            frame()
+        }
+        frame()
+    }
+
+    private fun pointer(type: PointerEventType, x: Double, y: Double, time: Long, button: PointerButton? = null) {
+        scene.sendPointerEvent(type, Offset(x.toFloat(), y.toFloat()), timeMillis = time, button = button)
+        frame()
+    }
+
+    private var pointerTime = 1000L
+
+    private fun press(x: Double, y: Double) = pointer(PointerEventType.Press, x, y, pointerTime, PointerButton.Primary)
+
+    private fun release(x: Double, y: Double) = pointer(PointerEventType.Release, x, y, pointerTime + 40, PointerButton.Primary)
+
+    private fun click(x: Double, y: Double, pause: Long = 1000) {
+        pointerTime += pause
+        pointer(PointerEventType.Move, x, y, pointerTime)
+        press(x, y)
+        release(x, y)
+    }
+
+    private fun dragMark(from: Double, to: Double, y: Double) {
+        pointerTime += 1000
+        pointer(PointerEventType.Move, from, y, pointerTime)
+        press(from, y)
+        for (step in 1..5) pointer(PointerEventType.Move, from + (to - from) * step / 5, y, pointerTime + step)
+        release(to, y)
+    }
+
+    /** Screen position of a moment on the time axis; the sidebar is 230 wide. */
+    private fun x(time: Double) = 230 + (time - state.viewStart) * state.pixelsPerSecond
+
+    private fun shoot(name: String) {
+        val target = File("build/screenshots/$name.png")
+        target.parentFile.mkdirs()
+        target.writeBytes(frame().encodeToData()!!.bytes)
+    }
+
+    private fun time(track: String, mark: String) = state.piece!!.track(track).times[mark]
+
+    private fun openTwoTracks() {
+        frame()
+        state.createPiece("Étude No. 1")
+        assertEquals("etude-no-1", state.pieceId)
+        state.importTracks(listOf(performance("One", firstNotes, 11), performance("Two", secondNotes, 14), File("notes.txt")))
+        waitFor("import") { state.busy == null && state.clips.size == 2 }
+        assertTrue("notes.txt" in state.message!!)
+        assertEquals("one" to "two", state.upper to state.lower)
+    }
+
+    private fun markBoundaries() {
+        for ((track, notes) in listOf("one" to firstNotes, "two" to secondNotes)) {
+            state.active = track
+            state.seek(state.toAxis(track, notes.first()))
+            state.markStart()
+            state.seek(state.toAxis(track, notes.last()))
+            state.markEnd()
+        }
+    }
+
+    @Test
+    fun `start and end line up two tracks`() {
+        openTwoTracks()
+        markBoundaries()
+        shoot("boundaries")
+        assertEquals(secondNotes.first(), time("two", START)!!, 1e-6)
+        assertEquals(secondNotes.last(), time("two", END)!!, 1e-6)
+        assertEquals(secondNotes.last(), state.toTrack("two", firstNotes.last()), 1e-6)
+    }
+
+    @Test
+    fun `double-click adds a mark and dragging it aligns the lower track`() {
+        openTwoTracks()
+        markBoundaries()
+        val y = 650.0
+        val spot = x(firstNotes[8])
+        click(spot, y)
+        click(spot, y, pause = 200)
+        val id = state.selectedMark!!
+        assertEquals(3, state.piece!!.marks.size)
+        assertEquals(firstNotes[8], time("one", id)!!, 0.01)
+
+        val target = x(state.toAxis("two", secondNotes[8]))
+        dragMark(spot, target, y)
+        shoot("aligned")
+        assertEquals(secondNotes[8], time("two", id)!!, 0.02)
+        for (i in firstNotes.indices) assertEquals(secondNotes[i], state.toTrack("two", firstNotes[i]), 0.02, "note $i")
+        assertNull(state.drag)
+
+        assertEquals(state.piece, Piece.fromJson(File(folder, "annotations/etude-no-1.json").readText()))
+        state.undo()
+        assertEquals(6.875, time("two", id)!! - 0.125, 0.3)
+        state.undo()
+        assertEquals(2, state.piece!!.marks.size)
+        state.redo()
+        state.redo()
+        assertEquals(secondNotes[8], time("two", id)!!, 0.02)
+    }
+
+    @Test
+    fun `dragging a dashed mark places it and dragging elsewhere loops`() {
+        openTwoTracks()
+        state.active = "one"
+        state.seek(1.0)
+        state.markStart()
+        frame()
+        assertNull(time("two", START))
+        dragMark(x(1.0), x(2.0), 650.0)
+        assertEquals(2.0, time("two", START)!!, 0.02)
+
+        dragMark(x(4.0), x(6.0), 300.0)
+        val loop = assertNotNull(state.loop)
+        assertEquals(4.0, loop.start, 0.02)
+        assertEquals(6.0, loop.endInclusive, 0.02)
+        click(x(8.0), 300.0)
+        assertNull(state.loop)
+        assertEquals(8.0, state.playhead, 0.02)
+    }
+
+    @Test
+    fun `tracks can be swapped, removed and brought back`() {
+        openTwoTracks()
+        markBoundaries()
+        state.showUpper("two")
+        assertEquals("two" to "one", state.upper to state.lower)
+        assertEquals(firstNotes.last(), state.toTrack("one", secondNotes.last()), 1e-6)
+        state.removeTrack("two")
+        assertEquals("one" to null, state.upper to state.lower)
+        state.undo()
+        assertEquals(2, state.piece!!.tracks.size)
+        waitFor("clip") { "one" in state.clips }
+    }
+
+    @Test
+    fun `another piece does not reuse audio of a track with the same name`() {
+        openTwoTracks()
+        val old = state.clips.getValue("one")
+        state.createPiece("Other")
+        assertTrue(state.clips.isEmpty())
+        state.importTracks(listOf(performance("One", secondNotes, 14)))
+        waitFor("import") { state.busy == null && "one" in state.clips }
+        assertTrue(state.clips.getValue("one") !== old)
+        assertEquals(14.0, state.clips.getValue("one").duration, 1e-6)
+    }
+
+    @Test
+    fun `typing suspends the shortcuts until the waveform is clicked`() {
+        openTwoTracks()
+        val field = 10 + 20 + 6 + 28 + 6 + 10.0
+        click(100.0, field)
+        assertTrue(state.isTyping)
+        click(x(3.0), 300.0)
+        assertFalse(state.isTyping)
+    }
+}

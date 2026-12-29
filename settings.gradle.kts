@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "symphora"
 
-include("backend", "desktop")
+include("core", "desktop")
