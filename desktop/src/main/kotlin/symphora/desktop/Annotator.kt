@@ -235,6 +235,15 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         if (message == null) message = "Removed the track and its marks. Ctrl+Z brings it back; the audio file was not deleted."
     }
 
+    /** Makes a track the reference of the piece, or stops it being so. */
+    fun toggleReference(id: String) {
+        piece?.let { change(it.copy(reference = if (it.reference == id) null else id)) }
+    }
+
+    fun toggleDone(id: String) {
+        piece?.let { change(it.setDone(id, !it.track(id).done)) }
+    }
+
     // Marks
 
     /** Changes the piece, remembers the old one for undo and saves. */

@@ -76,11 +76,15 @@ private fun Sidebar(state: Annotator, chooseFiles: () -> Unit) {
         Label("Tracks", color = Colors.faint)
         for (track in piece.tracks) {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
-                Label(track.name, lines = 2)
+                Label(track.name, color = if (track.done) Colors.doneText else Colors.text, lines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button("Upper", chosen = state.upper == track.id) { state.showUpper(track.id) }
                     Button("Lower", chosen = state.lower == track.id) { state.showLower(track.id) }
                     Button("Remove") { state.removeTrack(track.id) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Button("Reference", chosen = piece.reference == track.id, chosenColor = Colors.reference) { state.toggleReference(track.id) }
+                    Button("Done", chosen = track.done, chosenColor = Colors.done) { state.toggleDone(track.id) }
                 }
                 Label("${track.times.size} of ${piece.marks.size} marks", color = Colors.faint, size = 11.sp)
             }
@@ -122,10 +126,14 @@ private fun Toolbar(state: Annotator) {
 
 @Composable
 private fun LaneTitle(state: Annotator, trackId: String, role: String) {
-    val name = state.piece?.tracks?.firstOrNull { it.id == trackId }?.name ?: return
+    val track = state.piece?.tracks?.firstOrNull { it.id == trackId } ?: return
     val active = state.active == trackId
     val suffix = if (state.clips[trackId] == null) " · loading…" else if (active) " · new marks go here" else ""
-    Label("$role: $name$suffix", Modifier.fillMaxWidth().padding(8.dp, 4.dp), if (active) Colors.text else Colors.faint, 12.sp)
+    Row(Modifier.fillMaxWidth().padding(8.dp, 4.dp), Arrangement.spacedBy(10.dp)) {
+        Label("$role: ${track.name}$suffix", color = if (active) Colors.text else Colors.faint, size = 12.sp)
+        if (state.piece?.reference == trackId) Label("Reference", color = Colors.referenceText, size = 12.sp)
+        if (track.done) Label("Done", color = Colors.doneText, size = 12.sp)
+    }
 }
 
 @Composable

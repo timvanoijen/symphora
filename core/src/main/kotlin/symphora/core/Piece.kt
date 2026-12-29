@@ -25,6 +25,8 @@ data class Track(
     /** Path relative to the Symphora folder, with forward slashes. */
     val audio: String,
     val times: Map<String, Double> = emptyMap(),
+    /** Whether the annotator has declared this track finished. */
+    val done: Boolean = false,
 )
 
 /** A mark as shown in a track: [placed] by a human, or else only expected at [time]. */
@@ -36,10 +38,13 @@ data class Piece(
     val name: String,
     val marks: List<Mark> = emptyList(),
     val tracks: List<Track> = emptyList(),
+    /** Id of the track that the others are aligned to. A reminder for the annotator; nothing depends on it. */
+    val reference: String? = null,
 ) {
     init {
         require(marks.map { it.id }.toSet().size == marks.size) { "Duplicate mark ids" }
         require(tracks.map { it.id }.toSet().size == tracks.size) { "Duplicate track ids" }
+        require(reference == null || tracks.any { it.id == reference }) { "The reference is not a track of this piece" }
         for (track in tracks) {
             require(marks.map { it.id }.containsAll(track.times.keys)) { "${track.name} has a time for an unknown mark" }
             val times = marks.mapNotNull { track.times[it.id] }
@@ -144,7 +149,12 @@ data class Piece(
 
     fun addTrack(track: Track): Piece = copy(tracks = tracks + track)
 
-    fun removeTrack(trackId: String): Piece = copy(tracks = tracks.filter { it.id != trackId })
+    fun removeTrack(trackId: String): Piece = copy(
+        tracks = tracks.filter { it.id != trackId },
+        reference = reference.takeIf { it != trackId },
+    )
+
+    fun setDone(trackId: String, done: Boolean): Piece = withTrack(trackId) { it.copy(done = done) }
 
     private fun withTrack(id: String, change: (Track) -> Track) =
         copy(tracks = tracks.map { if (it.id == id) change(it) else it })

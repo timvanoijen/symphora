@@ -112,6 +112,7 @@ Requirements from Tim: load several tracks of one piece easily, mark start and e
 - A **mark** is a moment in the music and belongs to the piece; each track stores only the second at which it is heard. Two tracks are aligned linearly between the marks they share.
 - The lower track is drawn and played stretched onto the upper one, at unchanged pitch. The played sound can be about 12 ms off, so judge finer detail by the waveform.
 - A mark that a track still lacks is shown dashed where it is expected; it counts only once a human places or accepts it.
+- One track per piece can be flagged as the **reference** that the others were aligned to, and each track as **done**. Both are reminders for the annotator and change nothing else.
 - The **measure** of a mark is optional. The tracker needs only the correspondence between tracks; measures are for people, and can be filled in later. A standstill is two marks with the same measure.
 - Imported recordings are decoded once to `data/<piece>/<track>.wav`, and times refer to that file. MP3 decoders disagree by tens of milliseconds about where a recording begins, so the Python code must read the same WAV.
 - Annotations are saved after every change to `annotations/<piece>.json`.

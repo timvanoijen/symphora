@@ -44,6 +44,10 @@ object Colors {
     val mark = Color(0xFFF2F4F7)
     val selected = Color(0xFFFF6B8A)
     val playhead = Color(0xFF7CE38B)
+    val done = Color(0xFF2E7D46)
+    val doneText = Color(0xFF7CE38B)
+    val reference = Color(0xFF8A6A1F)
+    val referenceText = Color(0xFFF2C14E)
     val loop = Color(0x337CE38B)
 }
 
@@ -54,12 +58,12 @@ fun Label(text: String, modifier: Modifier = Modifier, color: Color = Colors.tex
 
 /** Never takes the keyboard focus, so that the space bar keeps meaning play and pause. */
 @Composable
-fun Button(text: String, chosen: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun Button(text: String, chosen: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, chosenColor: Color = Colors.chosen, onClick: () -> Unit) {
     val focus = LocalFocusManager.current
     Box(
         modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(if (chosen) Colors.chosen else Colors.button)
+            .background(if (chosen) chosenColor else Colors.button)
             .focusProperties { canFocus = false }
             .clickable(enabled = enabled) {
                 focus.clearFocus()

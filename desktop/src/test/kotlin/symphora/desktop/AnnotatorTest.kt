@@ -231,6 +231,28 @@ class AnnotatorTest {
     }
 
     @Test
+    fun `reference and done are shown, saved and undone`() {
+        openTwoTracks()
+        state.toggleReference("one")
+        state.toggleDone("one")
+        state.toggleDone("two")
+        shoot("status")
+        val saved = files.load("etude-no-1")
+        assertEquals("one", saved.reference)
+        assertTrue(saved.tracks.all { it.done })
+        state.toggleReference("two")
+        assertEquals("two", state.piece!!.reference)
+        state.removeTrack("two")
+        assertNull(state.piece!!.reference)
+        state.undo()
+        assertEquals("two", state.piece!!.reference)
+        state.toggleReference("two")
+        assertNull(state.piece!!.reference)
+        state.toggleDone("one")
+        assertFalse(state.piece!!.track("one").done)
+    }
+
+    @Test
     fun `typing suspends the shortcuts until the waveform is clicked`() {
         openTwoTracks()
         val field = 10 + 20 + 6 + 28 + 6 + 10.0
