@@ -140,6 +140,22 @@ Its weak point was getting lost, nearly always at the same few places in the mus
 - So **the tracker finds its place again**: every half second it compares the last 8 s of sound with all places from 10 s back to 30 s ahead, and jumps if one is clearly more alike (by 0.25) than where it has been. In a trial all 8 jumps were correct; with 0.15 some were wrong. The setting was chosen on these same two pieces, so check it on new ones, above all where a theme returns within the search range.
 - A soloist who stops and goes back, as in practising, is left for later (Tim, 2026-12-30).
 
+### Third piece: Für Elise (2026-12-30)
+
+Nobody had looked at this piece while designing or adjusting the tracker. All 12 pairs of its 4 recordings, averages; two training runs for each kind of model:
+
+| | Typical error | Within 100 ms | Within 300 ms | More than 2 s off |
+|---|---|---|---|---|
+| Highest similarity, no learning | 0.09-21 s | 40% | 66% | 22% |
+| Trained on the nocturne | 0.051 s | 73-75% | 90% | 0.0-0.2% |
+| Trained on the Fantaisie-Impromptu | 0.044-0.049 s | 76-78% | 91% | 0.2-0.7% |
+| Trained on both | 0.048 s | 77-78% | 91-92% | 0.0-0.1% |
+
+- The models trained on both pieces made no jumps here, so the returning theme did not mislead them. It also means that re-finding was not needed, and so not tested, on this piece.
+- A second training piece made little difference. This piece may be too easy to show one: its orange share is only 0-8%.
+- Errors above 300 ms are more often early (6%) than late (2%): the tracker runs ahead more than it lags.
+- Still missing: a comparison with live DTW, which is a stronger opponent than the highest similarity.
+
 ## Annotation tool (first version, 2026-12-29)
 
 Requirements from Tim: load several tracks of one piece easily, mark start and end intuitively, and compare two annotated tracks by eye and ear, adding and dragging marks where the alignment is not good enough.
