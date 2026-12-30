@@ -43,7 +43,9 @@ fun AnnotatorScreen(state: Annotator, chooseFiles: () -> Unit) {
             Overview(state)
             Ruler(state)
             val upper = state.upper
-            if (upper == null) {
+            if (state.showHelp) {
+                Help(state, Modifier.weight(1f).fillMaxWidth())
+            } else if (upper == null) {
                 val hint = if (state.piece == null) "Open or create a piece on the left." else "Add recordings of this piece, or drop audio files here."
                 Label(hint, Modifier.weight(1f).padding(24.dp), Colors.faint)
             } else {
@@ -104,13 +106,11 @@ private fun Toolbar(state: Annotator) {
         Button(if (state.isPlaying) "Pause (Space)" else "Play (Space)", chosen = state.isPlaying) { state.togglePlay() }
         for (speed in listOf(0.5, 0.75, 1.0)) Button("${(speed * 100).toInt()}%", chosen = state.speed == speed) { state.changeSpeed(speed) }
         Button("Loop segment (L)") { state.loopSegment() }
-        Button("Loop around mark (P)", enabled = state.selectedMark != null) { state.loopAroundMark() }
         if (state.lower != null) {
             Spacer(Modifier.width(8.dp))
             for (hear in Hear.entries) {
                 Button("Hear " + hear.name.lowercase(), chosen = state.hear == hear) { state.hear = hear }
             }
-            Button("Left/right ear", chosen = state.splitEars) { state.splitEars = !state.splitEars }
         }
         Spacer(Modifier.width(8.dp))
         Button("Start (S)") { state.markStart() }
@@ -119,10 +119,6 @@ private fun Toolbar(state: Annotator) {
         Button("Place next (N)") { state.placeNext() }
         val selected = state.selectedMarks.size
         Button(if (selected > 1) "Clear $selected marks (Del)" else "Clear mark (Del)", enabled = selected > 0) { state.unplaceSelected() }
-        Button("Delete in all tracks (Shift+Del)", enabled = selected > 0) { state.removeSelected() }
-        Spacer(Modifier.width(8.dp))
-        Button("Undo (Ctrl+Z)") { state.undo() }
-        Button("Fit (F)") { state.fit() }
     }
 }
 
@@ -172,6 +168,7 @@ fun shortcut(state: Annotator, event: KeyEvent): Boolean {
         when (event.key) {
             Key.Z -> if (fine) state.redo() else state.undo()
             Key.Y -> state.redo()
+            Key.D -> state.estimateAll()
             else -> return false
         }
         return true
@@ -185,6 +182,8 @@ fun shortcut(state: Annotator, event: KeyEvent): Boolean {
         Key.L -> state.loopSegment()
         Key.P -> state.loopAroundMark()
         Key.F -> state.fit()
+        Key.D -> state.estimateSegment()
+        Key.F1 -> state.showHelp = true
         Key.Enter -> state.acceptSelected()
         Key.Delete, Key.Backspace -> if (fine) state.removeSelected() else state.unplaceSelected()
         Key.Comma -> state.nudgeSelected(if (fine) -0.001 else -0.01)
@@ -193,7 +192,7 @@ fun shortcut(state: Annotator, event: KeyEvent): Boolean {
         Key.DirectionRight -> state.seek(state.playhead + if (fine) 0.1 else 1.0)
         Key.DirectionUp -> state.upper?.let { state.active = it }
         Key.DirectionDown -> state.lower?.let { state.active = it }
-        Key.Escape -> {
+        Key.Escape -> if (state.showHelp) state.showHelp = false else {
             state.cancelDrag()
             state.selectedMark = null
             state.loopOver(null)

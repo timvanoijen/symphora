@@ -35,6 +35,7 @@ fun main() = application {
         title = "Symphora annotations",
         onKeyEvent = { shortcut(state, it) },
     ) {
+        Menus(state, chooseFiles = { state.importTracks(chooseAudioFiles(window)) })
         val dropTarget = remember {
             object : DragAndDropTarget {
                 override fun onDrop(event: DragAndDropEvent): Boolean {

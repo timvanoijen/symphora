@@ -90,6 +90,20 @@ class PieceTest {
     }
 
     @Test
+    fun `placing several marks keeps the others and the order`() {
+        val (one, first) = bounded.addMark("a", 4.0, "b")!!
+        val (two, second) = one.addMark("a", 6.0, "b")!!
+        val (three, third) = two.addMark("a", 8.0, "b")!!
+        val placed = three.placeMarks("b", mapOf(first to 15.0, second to 15.5))
+        assertEquals(15.0, placed.track("b").times[first])
+        assertEquals(15.5, placed.track("b").times[second])
+        assertEquals(16.0, placed.track("b").times.getValue(third), 1e-9)
+        assertEquals(three.track("a"), placed.track("a"))
+        val pushed = three.placeMarks("b", mapOf(second to 99.0))
+        assertEquals(16.0 - MIN_GAP, pushed.track("b").times.getValue(second), 1e-9)
+    }
+
+    @Test
     fun `removing a mark removes its times`() {
         val piece = bounded.removeMark(END)
         assertTrue(piece.tracks.none { END in it.times })

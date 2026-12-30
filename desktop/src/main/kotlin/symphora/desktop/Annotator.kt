@@ -22,6 +22,7 @@ import symphora.desktop.audio.Clip
 import symphora.desktop.audio.Course
 import symphora.desktop.audio.Player
 import symphora.desktop.audio.Voice
+import symphora.desktop.audio.align
 import symphora.desktop.audio.convertToWav
 import symphora.desktop.audio.loadMono
 
@@ -83,6 +84,7 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         private set
     private var viewWidth = 1000.0
 
+    var showHelp by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf<String?>(null)
         private set
@@ -420,6 +422,79 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
 
     fun cancelDrag() {
         drag = null
+    }
+
+    // Estimating marks
+
+    /** Why the lower marks cannot be estimated now, or null when they can. */
+    val estimateObstacle: String? by derivedStateOf {
+        val a = piece?.tracks?.firstOrNull { it.id == upper }
+        val b = piece?.tracks?.firstOrNull { it.id == lower }
+        when {
+            a == null || b == null -> "Show two tracks first"
+            listOf(a, b).any { START !in it.times || END !in it.times } -> "Place start and end in both tracks first"
+            a.id !in clips || b.id !in clips -> "The recordings are still loading"
+            else -> null
+        }
+    }
+
+    /** Places the lower marks between start and end where the sound matches the upper marks. */
+    fun estimateAll() {
+        val times = upper?.let { piece?.track(it)?.times } ?: return
+        estimate((times[START] ?: 0.0)..(times[END] ?: 0.0))
+    }
+
+    /** The same for the marks inside the loop, leaving all others where they are. */
+    fun estimateSegment() {
+        val region = loop
+        if (region == null) message = "Drag across a part first, to select the marks to estimate" else estimate(region)
+    }
+
+    private fun estimate(region: ClosedRange<Double>) {
+        if (busy != null) return
+        estimateObstacle?.let {
+            message = it
+            return
+        }
+        val before = piece ?: return
+        val a = before.track(upper ?: return)
+        val b = before.track(lower ?: return)
+        // The nearest marks around the region that both tracks have are taken as correct.
+        val shared = before.marks.map { it.id }.filter { it in a.times && it in b.times }
+        val left = shared.lastOrNull { a.times.getValue(it) <= region.start + 1e-6 } ?: START
+        val right = shared.firstOrNull { a.times.getValue(it) >= region.endInclusive - 1e-6 } ?: END
+        val from = a.times.getValue(left)
+        val to = a.times.getValue(right)
+        val wanted = a.times.filterValues { it > from && it < to && it in region }
+        if (wanted.isEmpty()) {
+            message = "The upper track has no marks inside this part"
+            return
+        }
+        val clipA = clips.getValue(a.id)
+        val clipB = clips.getValue(b.id)
+        busy = "Estimating ${wanted.size} marks…"
+        scope.launch {
+            try {
+                val map = withContext(Dispatchers.Default) {
+                    align(clipA.samples, from..to, clipB.samples, b.times.getValue(left)..b.times.getValue(right))
+                }
+                if (piece !== before) {
+                    message = "The marks changed during the estimate, so it was not used. Try again."
+                } else {
+                    change(before.placeMarks(b.id, wanted.mapValues { map(it.value) }))
+                    if (lower == b.id) {
+                        active = b.id
+                        selectedMarks = wanted.keys
+                        lastSelected = null
+                    }
+                    if (message == null) message = "Estimated ${wanted.size} marks in the lower track. Check them by ear; Ctrl+Z brings the old ones back."
+                }
+            } catch (e: Exception) {
+                message = "Could not estimate: ${e.message}"
+            } finally {
+                busy = null
+            }
+        }
     }
 
     // Playback

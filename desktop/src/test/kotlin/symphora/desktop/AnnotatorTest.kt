@@ -266,7 +266,7 @@ class AnnotatorTest {
         for (time in 2..7) state.addMark("one", time.toDouble())
         frame()
         fun ids() = state.piece!!.marks.map { it.id }
-        val labels = 160.0
+        val labels = 130.0
         click(x(3.0) + 14, labels)
         assertEquals("m2", state.selectedMark)
         state.removeSelected()
@@ -313,6 +313,36 @@ class AnnotatorTest {
         state.undo()
         state.undo()
         assertEquals(before, state.piece)
+    }
+
+    @Test
+    fun `lower marks are estimated from the upper ones, for everything or a part`() {
+        openTwoTracks()
+        state.estimateAll()
+        assertTrue("start and end" in state.message!!)
+        markBoundaries()
+        val notes = listOf(2, 5, 8, 9, 12, 14)
+        for (note in notes) state.addMark("one", firstNotes[note] + 0.05)
+        val before = state.piece!!
+        fun error(index: Int) = kotlin.math.abs(time("two", "m${index + 1}")!! - secondNotes[notes[index]] - 0.05)
+        assertTrue(notes.indices.any { error(it) > 0.3 })
+
+        dragMark(x(firstNotes[7]), x(firstNotes[10]), 300.0)
+        state.estimateSegment()
+        waitFor("estimate") { state.busy == null }
+        assertEquals(setOf("m3", "m4"), before.marks.map { it.id }.filter { time("two", it) != before.track("two").times[it] }.toSet())
+
+        state.estimateAll()
+        waitFor("estimate") { state.busy == null }
+        for (index in notes.indices) assertTrue(error(index) < 0.06, "mark $index is ${error(index)} off")
+        assertEquals(before.track("one"), state.piece!!.track("one"))
+        assertEquals(before.track("two").times[END], time("two", END))
+        shoot("estimated")
+        state.undo()
+        state.undo()
+        assertEquals(before, state.piece)
+        state.showHelp = true
+        shoot("help")
     }
 
     @Test

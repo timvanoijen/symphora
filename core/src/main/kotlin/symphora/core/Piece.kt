@@ -134,6 +134,14 @@ data class Piece(
         return shared.any { it < time } && shared.any { it > time }
     }
 
+    /** Places marks at new times in one track, wherever they were; its other marks stay, and stop the new ones. */
+    fun placeMarks(trackId: String, times: Map<String, Double>): Piece {
+        val cleared = withTrack(trackId) { it.copy(times = it.times - times.keys) }
+        return marks.filter { it.id in times }.fold(cleared) { piece, mark ->
+            piece.moveMark(trackId, mark.id, times.getValue(mark.id))
+        }
+    }
+
     /** Takes marks out of one track, to be placed again. A mark that no track has any more disappears. */
     fun unplace(trackId: String, markIds: Set<String>): Piece {
         val changed = withTrack(trackId) { it.copy(times = it.times - markIds) }

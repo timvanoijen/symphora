@@ -78,7 +78,7 @@ fun loadMono(file: File): ShortArray = AudioSystem.getAudioInputStream(file).use
 /** Linear interpolation: good enough to look at and to check alignment by ear. */
 private fun resample(samples: ShortArray, rate: Double): ShortArray {
     if (rate == RATE.toDouble()) return samples
-    return ShortArray((samples.size * RATE / rate).toInt()) { i ->
+    return ShortArray((samples.size.toDouble() * RATE / rate).toInt()) { i ->
         val position = i * rate / RATE
         val index = position.toInt()
         val next = samples[minOf(index + 1, samples.size - 1)]

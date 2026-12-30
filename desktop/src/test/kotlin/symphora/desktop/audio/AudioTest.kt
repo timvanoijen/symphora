@@ -86,13 +86,13 @@ class AudioTest {
         try {
             val format = AudioFormat(48000f, 24, 2, true, false)
             val source = File(folder, "source.wav")
-            val bytes = ByteArray(48000 * 6)
+            val bytes = ByteArray(3 * 48000 * 6)
             for (frame in 24000 until 48000) for (c in 0..1) bytes[(frame * 2 + c) * 3 + 2] = 32
-            AudioSystem.write(AudioInputStream(ByteArrayInputStream(bytes), format, 48000), AudioFileFormat.Type.WAVE, source)
+            AudioSystem.write(AudioInputStream(ByteArrayInputStream(bytes), format, 3 * 48000), AudioFileFormat.Type.WAVE, source)
             val target = File(folder, "new/target.wav")
             convertToWav(source, target)
             val samples = loadMono(target)
-            assertEquals(RATE, samples.size)
+            assertEquals(3 * RATE, samples.size)
             assertEquals(RATE / 2, samples.indexOfFirst { it > 4000 }, "onset")
             assertContentEquals(arrayOf("target.wav"), target.parentFile.list())
         } finally {
