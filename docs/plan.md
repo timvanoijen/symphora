@@ -105,6 +105,25 @@ One short solo piece of 2-3 minutes in 3-5 performances, annotated until each pa
 2. Train on all pairs except the held-out pianist.
 3. Test on that pianist, next to the score of always answering "offset 0, speed 1.0".
 
+### First results (2026-12-30)
+
+Built in `ml/`, with only the nocturne: 5 recordings. Two versions got the same data: **direct**, where the LSTM gets the live spectrum and all spectra of the window (7.4 million weights), and **comparing**, where a small shared layer first turns both sides into a curve of how much each place in the window sounds like the last 0.4 s of live sound (0.2 million weights). Both score every place in the window instead of giving one number, and are told how far the window moved. Live features use only past audio. Training changes tempo, key and sound at random; orange parts are heard but not scored.
+
+Following Diana Hughes, who was kept out of all training and choices, on the tracker's own estimates for the whole piece, averaged over the 4 other recordings as reference:
+
+| | Typical error | Within 100 ms | Within 300 ms | More than 2 s off |
+|---|---|---|---|---|
+| Offset 0, speed 1.0 | 8.9 s | 2% | 6% | 74% |
+| Highest similarity, no learning | 23.4 s | 30% | 45% | 51% |
+| Comparing | 0.055 s | 73% | 88% | 6% |
+
+- Beginning 2 s too far ahead made no difference to the result.
+- It slips at a few places and then finds its way back, on three of the four references somewhere between 2:12 and 2:32 of Hughes' recording. Whether the music or the marks cause that has not been checked.
+- Direct did not learn within the time given: no better than always guessing the centre, after 14 minutes on one pair, and also after 8 minutes (350 updates) on that pair without any random changes. Comparing got the latter down to 0.04 s in 36 seconds. Much longer training or a GPU might change that, so this is not proof that it cannot work. Direct was therefore not trained on four pianists.
+- **[proposal]** Continue with comparing and drop direct.
+- The score of the best place is a usable but imperfect confidence: when it was at least 0.9 (39% of the time), 2% of the answers were still more than 1 s off.
+- This says nothing about unknown music: the piece itself was in the training data.
+
 ## Annotation tool (first version, 2026-12-29)
 
 Requirements from Tim: load several tracks of one piece easily, mark start and end intuitively, and compare two annotated tracks by eye and ear, adding and dragging marks where the alignment is not good enough.

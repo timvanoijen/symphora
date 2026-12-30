@@ -7,3 +7,9 @@ local.properties
 
 # Recordings and everything derived from them
 /data/
+
+# Python, its packages and the tool that installs them
+/ml/.tools/
+/ml/.venv/
+__pycache__/
+.pytest_cache/
