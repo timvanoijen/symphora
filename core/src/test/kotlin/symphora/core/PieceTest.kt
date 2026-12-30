@@ -104,6 +104,32 @@ class PieceTest {
     }
 
     @Test
+    fun `doubt disappears when a mark is moved, trusted or taken out`() {
+        val (one, first) = bounded.addMark("a", 4.0, "b")!!
+        val (two, second) = one.addMark("a", 6.0, "b")!!
+        val (three, third) = two.addMark("a", 8.0, "b")!!
+        val ids = setOf(first, second, third)
+        val doubtful = three.placeMarks("b", ids.associateWith { three.track("b").times.getValue(it) + 0.1 }, ids)
+        assertEquals(ids, Piece.fromJson(doubtful.toJson()).track("b").doubtful)
+        val checked = doubtful.moveMark("b", first, 9.0).trust("b", setOf(second)).unplace("b", setOf(third))
+        assertTrue(checked.track("b").doubtful.isEmpty())
+        assertEquals(setOf(second, third), doubtful.removeMark(first).track("b").doubtful)
+    }
+
+    @Test
+    fun `replacing marks keeps start and end and allows tracks to miss some`() {
+        val old = bounded.addMark("a", 6.0, "b")!!.first.addTrack(Track("c", "C", "c.wav"))
+        val part = Part(8.0, 12.0)
+        val piece = old.replaceMarks(2, mapOf("a" to listOf(3.0, 5.0), "b" to listOf(6.5, null)), mapOf("b" to listOf(part)))
+        assertEquals(listOf(START, "m1", "m2", END), piece.marks.map { it.id })
+        assertEquals(mapOf(START to 1.0, END to 11.0, "m1" to 3.0, "m2" to 5.0), piece.track("a").times)
+        assertEquals(setOf(START, END, "m1"), piece.track("b").times.keys)
+        assertTrue(piece.track("c").times.isEmpty())
+        assertEquals(piece, Piece.fromJson(piece.toJson()))
+        assertTrue(piece.settle("b", part).track("b").unmatched.isEmpty())
+    }
+
+    @Test
     fun `removing a mark removes its times`() {
         val piece = bounded.removeMark(END)
         assertTrue(piece.tracks.none { END in it.times })

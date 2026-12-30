@@ -21,71 +21,147 @@ private const val SECONDS_PER_FRAME = HOP.toDouble() / RATE
 private const val BAND = 75
 private const val MAX_ROUGH_FRAMES = 3000
 
-/**
- * Finds which moments of two performances of the same music correspond, between a start and an end
- * that are known to match. Dynamic time warping on harmony (which pitch classes sound) and onsets
- * (which pitch classes begin); first roughly over everything, then every 20 ms close to the rough path.
- */
-fun align(a: ShortArray, aRange: ClosedRange<Double>, b: ShortArray, bRange: ClosedRange<Double>): TimeMap {
-    val ends = listOf(aRange.start to bRange.start, aRange.endInclusive to bRange.endInclusive)
-    val x = features(a, aRange)
-    val y = features(b, bRange)
-    if (x.size < 3 || y.size < 3) return TimeMap(ends)
+/** Extra cost of waiting in one performance, so that the path does not wander during held notes. */
+private const val WAITING = 0.1f
 
+/** The MIDI pitches between 60 and 5000 Hz, for any tuning. */
+private const val LOWEST_PITCH = 34
+private const val PITCHES = 79
+
+/** What is compared, every 20 ms: the [harmony] that sounds (length 1) and the [onsets] of notes. */
+private class Features(val harmony: List<FloatArray>, val onsets: List<FloatArray>) {
+    val size get() = harmony.size
+}
+
+/** A part of a recording, prepared for alignment. */
+class Listened(samples: ShortArray, val range: ClosedRange<Double>) {
+    private val pitches = pitchLoudness(samples, range)
+
+    /** Every pitch on its own: the most precise. */
+    private val byPitch = features(pitches, PITCHES) { it }
+
+    /** Octaves folded together: a second opinion, which makes different mistakes. */
+    private val byPitchClass = features(pitches, 12) { (it + LOWEST_PITCH) % 12 }
+
+    /** When notes clearly begin, in seconds of the recording. */
+    fun noteStarts(): List<Double> {
+        val level = byPitch.onsets.map { it.sum() }
+        fun rise(t: Int) = level[t] - level[t - 2]
+        return (6 until level.size - 5)
+            .filter { t -> rise(t) > 0.5 && (t - 4..t + 4).all { rise(it) <= rise(t) } }
+            .map { range.start + it * SECONDS_PER_FRAME }
+    }
+
+    /**
+     * Finds which moments of two performances of the same music correspond, when their ranges do.
+     * Dynamic time warping, first roughly over everything, then every 20 ms close to the rough path.
+     */
+    fun align(other: Listened, secondOpinion: Boolean = false): TimeMap {
+        val x = if (secondOpinion) byPitchClass else byPitch
+        val y = if (secondOpinion) other.byPitchClass else other.byPitch
+        val ends = listOf(range.start to other.range.start, range.endInclusive to other.range.endInclusive)
+        if (x.size < 3 || y.size < 3) return TimeMap(ends)
+
+        // One moment of the other for every frame of this, smoothed a little because steps are whole frames.
+        val matched = match(x, y)
+        val points = mutableListOf(ends[0])
+        for (i in 1 until x.size - 1) {
+            val reach = minOf(2, i, x.size - 1 - i)
+            val frame = (i - reach..i + reach).sumOf { matched[it] } / (2 * reach + 1)
+            val point = range.start + i * SECONDS_PER_FRAME to other.range.start + frame * SECONDS_PER_FRAME
+            val fits = point.second > points.last().second + 1e-6 && point.second < ends[1].second - 1e-6
+            if (fits && point.first < ends[1].first - 1e-6) points += point
+        }
+        return TimeMap(points + ends[1])
+    }
+}
+
+/** An estimated [time], and how many seconds different ways of estimating it disagree. */
+class Estimate(val time: Double, val doubt: Double)
+
+/**
+ * Estimates when the moments [times] of [from] are heard in [to]. [others] are more performances of
+ * the same music: each gives an independent route from one to the other.
+ */
+fun estimate(times: List<Double>, from: Listened, to: Listened, others: Sequence<Listened>): List<Estimate> {
+    val direct = from.align(to)
+    val secondOpinion = from.align(to, secondOpinion = true)
+    val routes = others.map { from.align(it) to it.align(to) }.toList()
+    return times.map { time ->
+        val answer = direct(time)
+        combine(answer, secondOpinion(time), routes.map { (there, back) -> back(there(time)) })
+    }
+}
+
+/** The same as [estimate], for every one of the [others] at once. */
+fun estimateAll(times: List<Double>, from: Listened, others: List<Listened>): List<List<Estimate>> {
+    val pairs = others.indices.flatMap { a -> others.indices.filter { it != a }.map { b -> a to b } }
+    val direct = parallel(others) { from.align(it) }
+    val secondOpinion = parallel(others) { from.align(it, secondOpinion = true) }
+    val between = pairs.zip(parallel(pairs) { (a, b) -> others[a].align(others[b]) }).toMap()
+    return others.indices.map { to ->
+        times.map { time ->
+            val routes = others.indices.filter { it != to }.map { via -> between.getValue(via to to)(direct[via](time)) }
+            combine(direct[to](time), secondOpinion[to](time), routes)
+        }
+    }
+}
+
+private fun <T, R> parallel(items: List<T>, action: (T) -> R): List<R> = items.parallelStream().map(action).toList()
+
+/** With two or more routes, takes the middle answer and lets one route be wrong without raising doubt. */
+internal fun combine(direct: Double, secondOpinion: Double, routes: List<Double>): Estimate {
+    val opinion = abs(direct - secondOpinion)
+    if (routes.isEmpty()) return Estimate(direct, opinion)
+    if (routes.size == 1) return Estimate(direct, max(opinion, abs(direct - routes[0])))
+    val answers = (routes + direct).sorted()
+    val middle = (answers[(answers.size - 1) / 2] + answers[answers.size / 2]) / 2
+    val distances = answers.map { abs(it - middle) }.sorted()
+    return Estimate(middle, max(opinion, distances[distances.size - 2]))
+}
+
+/** For every frame of [x], the frame of [y] that corresponds, on average where there are several. */
+private fun match(x: Features, y: Features): DoubleArray {
     val factor = max(10, max(x.size, y.size) / MAX_ROUGH_FRAMES + 1)
     val roughX = average(x, factor)
     val roughY = average(y, factor)
-    val rough = warp(roughX, roughY, IntArray(roughX.size), IntArray(roughX.size) { roughY.size - 1 })
-
     val low = IntArray(x.size) { Int.MAX_VALUE }
     val high = IntArray(x.size)
-    for ((i, j) in rough) {
+    for ((i, j) in warp(roughX, roughY, IntArray(roughX.size), IntArray(roughX.size) { roughY.size - 1 })) {
         for (row in i * factor until min((i + 1) * factor, x.size)) {
             low[row] = min(low[row], max(0, j * factor - BAND))
             high[row] = max(high[row], min(y.size - 1, (j + 1) * factor + BAND))
         }
     }
-    val path = warp(x, y, low, high)
-
-    // One moment of b for every frame of a, smoothed a little because steps are whole frames.
     val sums = DoubleArray(x.size)
     val counts = IntArray(x.size)
-    for ((i, j) in path) {
+    for ((i, j) in warp(x, y, low, high)) {
         sums[i] += j.toDouble()
         counts[i]++
     }
-    val matched = DoubleArray(x.size) { sums[it] / counts[it] }
-    val points = mutableListOf(ends[0])
-    for (i in 1 until x.size - 1) {
-        val reach = minOf(2, i, x.size - 1 - i)
-        val frame = (i - reach..i + reach).sumOf { matched[it] } / (2 * reach + 1)
-        val point = aRange.start + i * SECONDS_PER_FRAME to bRange.start + frame * SECONDS_PER_FRAME
-        val fits = point.second > points.last().second + 1e-6 && point.second < ends[1].second - 1e-6
-        if (fits && point.first < ends[1].first - 1e-6) points += point
-    }
-    return TimeMap(points + ends[1])
+    return DoubleArray(x.size) { sums[it] / counts[it] }
 }
 
 /** The cheapest path from corner to corner, with row i restricted to columns low[i]..high[i]. */
-private fun warp(x: List<FloatArray>, y: List<FloatArray>, low: IntArray, high: IntArray): List<Pair<Int, Int>> {
+private fun warp(x: Features, y: Features, low: IntArray, high: IntArray): List<Pair<Int, Int>> {
     val steps = Array(x.size) { ByteArray(high[it] - low[it] + 1) }
     var above = FloatArray(0)
-    for (i in x.indices) {
+    for (i in 0 until x.size) {
         val row = FloatArray(steps[i].size)
         for (j in low[i]..high[i]) {
-            val cost = distance(x[i], y[j])
+            val cost = distance(x, i, y, j)
             fun aboveAt(column: Int) =
                 if (i > 0 && column in low[i - 1]..high[i - 1]) above[column - low[i - 1]] else Float.POSITIVE_INFINITY
-            // A diagonal step advances both, so it may cost more; slightly less than two single steps
-            // together, so that the path does not take needless detours.
+            // A diagonal step advances both performances, so it costs more than a single one, but
+            // less than two.
             var best = if (i == 0 && j == 0) cost else aboveAt(j - 1) + 2 * cost
             var step = DIAGONAL
-            val vertical = aboveAt(j) + 1.5f * cost
+            val vertical = aboveAt(j) + 1.5f * cost + WAITING
             if (vertical < best) {
                 best = vertical
                 step = VERTICAL
             }
-            val horizontal = if (j > low[i]) row[j - 1 - low[i]] + 1.5f * cost else Float.POSITIVE_INFINITY
+            val horizontal = if (j > low[i]) row[j - 1 - low[i]] + 1.5f * cost + WAITING else Float.POSITIVE_INFINITY
             if (horizontal < best) {
                 best = horizontal
                 step = HORIZONTAL
@@ -112,24 +188,31 @@ private const val DIAGONAL: Byte = 0
 private const val VERTICAL: Byte = 1
 private const val HORIZONTAL: Byte = 2
 
-/** 0 for the same sound: difference in harmony plus difference in onsets. The first 12 values have length 1. */
-private fun distance(a: FloatArray, b: FloatArray): Float {
+/** Nearly 0 for the same sound: difference in harmony plus difference in onsets. */
+private fun distance(x: Features, i: Int, y: Features, j: Int): Float {
+    val harmonyX = x.harmony[i]
+    val harmonyY = y.harmony[j]
+    val onsetsX = x.onsets[i]
+    val onsetsY = y.onsets[j]
     var harmony = 1f
-    for (k in 0 until 12) harmony -= a[k] * b[k]
     var onsets = 0f
-    for (k in 12 until 24) onsets += (a[k] - b[k]) * (a[k] - b[k])
+    for (k in harmonyX.indices) {
+        harmony -= harmonyX[k] * harmonyY[k]
+        val difference = onsetsX[k] - onsetsY[k]
+        onsets += difference * difference
+    }
     return harmony + sqrt(onsets) + 1e-4f
 }
 
-private fun average(frames: List<FloatArray>, factor: Int): List<FloatArray> = frames.chunked(factor) { part ->
-    val sum = FloatArray(24)
-    for (frame in part) for (k in 0 until 24) sum[k] += frame[k] / part.size
-    normalizeHarmony(sum)
-    sum
+private fun average(features: Features, factor: Int): Features {
+    fun averages(frames: List<FloatArray>) = frames.chunked(factor) { part ->
+        FloatArray(part[0].size).also { sum -> for (frame in part) for (k in sum.indices) sum[k] += frame[k] / part.size }
+    }
+    return Features(averages(features.harmony).onEach(::normalize), averages(features.onsets))
 }
 
-/** Every 20 ms: 12 values for harmony, then 12 for onsets that fade out over about 0.2 s. */
-private fun features(samples: ShortArray, range: ClosedRange<Double>): List<FloatArray> {
+/** Loudness of every pitch, every 20 ms, on a logarithmic scale and corrected for tuning. */
+private fun pitchLoudness(samples: ShortArray, range: ClosedRange<Double>): List<FloatArray> {
     val count = ((range.endInclusive - range.start) / SECONDS_PER_FRAME).toInt() + 1
     val first = (range.start * RATE).roundToInt()
     val fft = Fft(WINDOW)
@@ -138,45 +221,50 @@ private fun features(samples: ShortArray, range: ClosedRange<Double>): List<Floa
     val tuning = tuning(spectra)
     val pitchOf = IntArray(WINDOW / 2) { bin ->
         val frequency = bin * RATE.toDouble() / WINDOW
-        if (frequency < 60 || frequency > 5000) -1 else (69 + 12 * log2(frequency / 440) - tuning).roundToInt()
+        if (frequency < 60 || frequency > 5000) -1
+        else (69 + 12 * log2(frequency / 440) - tuning).roundToInt() - LOWEST_PITCH
     }
     val pitches = spectra.map { spectrum ->
-        FloatArray(128).also { energy ->
+        FloatArray(PITCHES).also { energy ->
             for (bin in pitchOf.indices) if (pitchOf[bin] >= 0) energy[pitchOf[bin]] += spectrum!![bin] * spectrum[bin]
         }
     }
     val loudest = pitches.maxOf { it.max() }.coerceAtLeast(1e-9f)
     for (energy in pitches) for (p in energy.indices) energy[p] = ln(1 + 1000 * sqrt(energy[p] / loudest))
+    return pitches
+}
 
-    val onsets = List(count) { t ->
-        FloatArray(12).also { onset ->
-            if (t > 0) for (p in 0 until 128) onset[p % 12] += max(0f, pitches[t][p] - pitches[max(0, t - 2)][p])
+/** Sorts the pitches into [size] groups. Onsets fade out over about 0.2 s. */
+private fun features(pitches: List<FloatArray>, size: Int, groupOf: (Int) -> Int): Features {
+    val groups = IntArray(PITCHES, groupOf)
+    val rises = List(pitches.size) { t ->
+        FloatArray(size).also { rise ->
+            if (t > 0) for (p in groups.indices) rise[groups[p]] += max(0f, pitches[t][p] - pitches[max(0, t - 2)][p])
         }
     }
     // Relative to the strongest onset within a second, so that soft passages count too.
-    val strength = onsets.map { onset -> sqrt(onset.sumOf { it.toDouble() * it }).toFloat() }
+    val strength = rises.map { rise -> sqrt(rise.sumOf { it.toDouble() * it }).toFloat() }
     val typical = strength.average().toFloat().coerceAtLeast(1e-6f)
-    val fading = FloatArray(12)
-    return List(count) { t ->
-        val local = (max(0, t - 50)..min(count - 1, t + 50)).maxOf { strength[it] }
+    val fading = FloatArray(size)
+    val onsets = List(pitches.size) { t ->
+        val local = (max(0, t - 50)..min(pitches.size - 1, t + 50)).maxOf { strength[it] }
         val scale = 1 / max(local, 0.5f * typical)
-        FloatArray(24).also { feature ->
-            for (p in 0 until 128) feature[p % 12] += pitches[t][p]
-            normalizeHarmony(feature)
-            for (k in 0 until 12) {
-                fading[k] = max(fading[k] * 0.8f, onsets[t][k] * scale)
-                feature[12 + k] = fading[k]
-            }
+        for (k in fading.indices) fading[k] = max(fading[k] * 0.8f, rises[t][k] * scale)
+        fading.copyOf()
+    }
+    val harmony = pitches.map { loudness ->
+        FloatArray(size).also { sum ->
+            for (p in groups.indices) sum[groups[p]] += loudness[p]
+            normalize(sum)
         }
     }
+    return Features(harmony, onsets)
 }
 
-/** Scales the harmony to length 1; silence becomes an even mix that resembles nothing in particular. */
-private fun normalizeHarmony(feature: FloatArray) {
-    var square = 0f
-    for (k in 0 until 12) square += feature[k] * feature[k]
-    val length = sqrt(square)
-    for (k in 0 until 12) feature[k] = if (length < 0.05f) 0.28867513f else feature[k] / length
+/** Scales to length 1; silence becomes an even mix that resembles nothing in particular. */
+private fun normalize(harmony: FloatArray) {
+    val length = sqrt(harmony.sumOf { it.toDouble() * it }).toFloat()
+    for (k in harmony.indices) harmony[k] = if (length < 0.05f) 1 / sqrt(harmony.size.toFloat()) else harmony[k] / length
 }
 
 /** How far the recording is from 440 Hz tuning, in semitones between -0.5 and 0.5. */

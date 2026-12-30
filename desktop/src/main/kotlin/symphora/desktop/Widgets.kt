@@ -42,12 +42,14 @@ object Colors {
     val upper = Color(0xFF6FA8DC)
     val lower = Color(0xFFE0A458)
     val mark = Color(0xFFF2F4F7)
+    val doubtful = Color(0xFFC58BFF)
     val selected = Color(0xFFFF6B8A)
     val playhead = Color(0xFF7CE38B)
     val done = Color(0xFF2E7D46)
     val doneText = Color(0xFF7CE38B)
     val reference = Color(0xFF8A6A1F)
     val referenceText = Color(0xFFF2C14E)
+    val unmatched = Color(0xFFFF6A3D)
     val loop = Color(0x337CE38B)
 }
 

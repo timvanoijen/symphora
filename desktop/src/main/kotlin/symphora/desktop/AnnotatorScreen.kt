@@ -88,7 +88,12 @@ private fun Sidebar(state: Annotator, chooseFiles: () -> Unit) {
                     Button("Reference", chosen = piece.reference == track.id, chosenColor = Colors.reference) { state.toggleReference(track.id) }
                     Button("Done", chosen = track.done, chosenColor = Colors.done) { state.toggleDone(track.id) }
                 }
-                Label("${track.times.size} of ${piece.marks.size} marks", color = Colors.faint, size = 11.sp)
+                val toCheck = track.doubtful.size + track.unmatched.size
+                Label(
+                    "${track.times.size} of ${piece.marks.size} marks" + if (toCheck > 0) " · $toCheck to check" else "",
+                    color = if (toCheck > 0) Colors.doubtful else Colors.faint,
+                    size = 11.sp,
+                )
             }
         }
         Button("Add recordings…", enabled = state.busy == null, modifier = Modifier.fillMaxWidth(), onClick = chooseFiles)
@@ -150,8 +155,11 @@ private fun StatusBar(state: Annotator) {
         }
         val help = if (state.selectedMarks.size > 1) {
             "${state.selectedMarks.size} marks selected · Ctrl+click: add or remove one · Shift+click: select up to there · Del: clear them in this track, to place them again"
+        } else if (mark != null && mark.id in state.piece?.tracks?.firstOrNull { it.id == state.active }?.doubtful.orEmpty()) {
+            "This estimate is in doubt · Enter: it is right · Drag or , and . : correct it · G: next one"
         } else if (mark == null) {
-            "Double-click: add mark · Drag a mark: move it · Drag elsewhere: loop that part and select its marks · Wheel: zoom · Shift+wheel: scroll"
+            "Orange band: not matched, check by ear · G: next one · Enter: this one is fine".takeIf { state.unmatchedOnAxis.isNotEmpty() } ?:
+                "Double-click: add mark · Drag a mark: move it · Drag elsewhere: loop that part and select its marks · Wheel: zoom · Shift+wheel: scroll"
         } else {
             "Drag or , and . : move mark (Shift: finer) · Enter: accept a dashed mark · Ctrl+click or Shift+click: select more · Esc: deselect"
         }
@@ -183,6 +191,7 @@ fun shortcut(state: Annotator, event: KeyEvent): Boolean {
         Key.P -> state.loopAroundMark()
         Key.F -> state.fit()
         Key.D -> state.estimateSegment()
+        Key.G -> state.checkNext()
         Key.F1 -> state.showHelp = true
         Key.Enter -> state.acceptSelected()
         Key.Delete, Key.Backspace -> if (fine) state.removeSelected() else state.unplaceSelected()

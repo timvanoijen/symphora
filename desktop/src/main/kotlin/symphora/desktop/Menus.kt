@@ -23,10 +23,19 @@ fun FrameWindowScope.Menus(state: Annotator, chooseFiles: () -> Unit) = MenuBar 
         Item("Delete selected marks in all tracks   (Shift+Del)", enabled = selected) { state.removeSelected() }
     }
     Menu("Estimate") {
+        val canPlace = state.placementObstacle == null && state.busy == null
+        Menu("Place marks in all tracks", enabled = canPlace) {
+            Item("Precise: within 50 ms, most marks") { state.placeAutomatically(0.05) }
+            Item("Normal: within 100 ms") { state.placeAutomatically(0.1) }
+            Item("Coarse: within 200 ms, fewest marks") { state.placeAutomatically(0.2) }
+        }
+        state.placementObstacle?.let { Item(it, enabled = false) {} }
+        Separator()
         val obstacle = state.estimateObstacle
         val ready = obstacle == null && state.busy == null
         Item("All lower marks, from start to end   (Ctrl+D)", enabled = ready) { state.estimateAll() }
         Item("Lower marks in the selected part   (D)", enabled = ready && state.loop != null) { state.estimateSegment() }
+        Item("Check next purple mark or orange band   (G)", enabled = state.piece?.tracks.orEmpty().any { it.doubtful.isNotEmpty() || it.unmatched.isNotEmpty() }) { state.checkNext() }
         val hint = obstacle ?: if (state.loop == null) "Drag across a waveform to select a part" else null
         if (hint != null) {
             Separator()

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import symphora.core.END
+import symphora.core.Part
 import symphora.core.Piece
 import symphora.core.START
 import symphora.core.ShownMark
@@ -20,11 +21,14 @@ import symphora.core.Track
 import symphora.desktop.audio.AUDIO_EXTENSIONS
 import symphora.desktop.audio.Clip
 import symphora.desktop.audio.Course
+import symphora.desktop.audio.Listened
+import symphora.desktop.audio.MAX_DOUBT
 import symphora.desktop.audio.Player
 import symphora.desktop.audio.Voice
-import symphora.desktop.audio.align
+import symphora.desktop.audio.estimate
 import symphora.desktop.audio.convertToWav
 import symphora.desktop.audio.loadMono
+import symphora.desktop.audio.placeMarks
 
 enum class Hear { UPPER, BOTH, LOWER }
 
@@ -337,9 +341,19 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         place(id, next.mark.id, toTrack(id, playhead))
     }
 
-    /** Accepts the expected time of the selected mark as it is shown. */
+    /** Accepts the selected mark where it is shown, doubtful ones as right, or else the unmatched part here as checked. */
     fun acceptSelected() {
         val id = active ?: return
+        val current = piece ?: return
+        if (selectedMarks.isEmpty()) {
+            val (trackId, part) = partHere() ?: return
+            change(current.settle(trackId, part))
+            return
+        }
+        if (selectedMarks.any { it in current.track(id).doubtful }) {
+            change(current.trust(id, selectedMarks))
+            return
+        }
         val shown = shownMarks(id).firstOrNull { it.mark.id == selectedMark } ?: return
         if (!shown.placed) place(id, shown.mark.id, shown.time)
     }
@@ -441,7 +455,7 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
     /** Places the lower marks between start and end where the sound matches the upper marks. */
     fun estimateAll() {
         val times = upper?.let { piece?.track(it)?.times } ?: return
-        estimate((times[START] ?: 0.0)..(times[END] ?: 0.0))
+        estimate((times[START] ?: 0.0)..(times[END] ?: 0.0), askOthers = true)
     }
 
     /** The same for the marks inside the loop, leaving all others where they are. */
@@ -450,7 +464,8 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         if (region == null) message = "Drag across a part first, to select the marks to estimate" else estimate(region)
     }
 
-    private fun estimate(region: ClosedRange<Double>) {
+    /** With [askOthers], checks and improves the answer with the help of the other finished tracks. */
+    private fun estimate(region: ClosedRange<Double>, askOthers: Boolean = false) {
         if (busy != null) return
         estimateObstacle?.let {
             message = it
@@ -472,29 +487,144 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         }
         val clipA = clips.getValue(a.id)
         val clipB = clips.getValue(b.id)
-        busy = "Estimating ${wanted.size} marks…"
+        val others = before.tracks.filter { askOthers && it.id != a.id && it.id != b.id && START in it.times && END in it.times }
+        busy = "Estimating ${wanted.size} marks…" + if (others.isEmpty()) "" else " Other tracks used for checking: ${others.size}."
         scope.launch {
             try {
-                val map = withContext(Dispatchers.Default) {
-                    align(clipA.samples, from..to, clipB.samples, b.times.getValue(left)..b.times.getValue(right))
+                val ids = wanted.keys.toList()
+                val estimates = withContext(Dispatchers.Default) {
+                    estimate(
+                        ids.map(wanted::getValue),
+                        Listened(clipA.samples, from..to),
+                        Listened(clipB.samples, b.times.getValue(left)..b.times.getValue(right)),
+                        others.asSequence().map {
+                            Listened(loadMono(files.audio(it.audio)), it.times.getValue(START)..it.times.getValue(END))
+                        },
+                    )
                 }
+                val times = ids.zip(estimates.map { it.time }).toMap()
+                val doubtful = ids.filterIndexed { index, _ -> estimates[index].doubt > MAX_DOUBT }.toSet()
                 if (piece !== before) {
                     message = "The marks changed during the estimate, so it was not used. Try again."
                 } else {
-                    change(before.placeMarks(b.id, wanted.mapValues { map(it.value) }))
+                    change(before.placeMarks(b.id, times, doubtful))
                     if (lower == b.id) {
                         active = b.id
-                        selectedMarks = wanted.keys
-                        lastSelected = null
+                        selectedMark = null
                     }
-                    if (message == null) message = "Estimated ${wanted.size} marks in the lower track. Check them by ear; Ctrl+Z brings the old ones back."
+                    if (message == null) message = "Estimated ${wanted.size} marks in the lower track. " +
+                        (if (doubtful.isEmpty()) "None is in doubt. " else "${doubtful.size} are in doubt (purple): press G to hear them one by one. ") +
+                        "Ctrl+Z brings the old marks back."
                 }
             } catch (e: Exception) {
                 message = "Could not estimate: ${e.message}"
+            } catch (e: OutOfMemoryError) {
+                message = "Not enough memory for this estimate"
             } finally {
                 busy = null
             }
         }
+    }
+
+    /** Why marks cannot be placed automatically now, or null when they can. */
+    val placementObstacle: String? by derivedStateOf {
+        val tracks = piece?.tracks.orEmpty()
+        val reference = tracks.firstOrNull { it.id == piece?.reference }
+        fun ready(track: Track) = START in track.times && END in track.times
+        when {
+            reference == null -> "Flag one track as the reference first"
+            !ready(reference) -> "Place start and end in the reference first"
+            tracks.none { it.id != reference.id && ready(it) } -> "Place start and end in another track first"
+            tracks.any { it.done } -> "Switch off Done for ${tracks.first { it.done }.name} first: its marks would be replaced"
+            else -> null
+        }
+    }
+
+    /**
+     * Replaces all marks between start and end, in the reference and every other track that has a
+     * start and end, by as few as keep interpolation within [tolerance] seconds.
+     */
+    fun placeAutomatically(tolerance: Double) {
+        if (busy != null) return
+        placementObstacle?.let {
+            message = it
+            return
+        }
+        val before = piece ?: return
+        val reference = before.track(before.reference ?: return)
+        val others = before.tracks.filter { it.id != reference.id && START in it.times && END in it.times }
+        busy = "Comparing ${others.size + 1} tracks and placing marks…"
+        scope.launch {
+            try {
+                val placement = withContext(Dispatchers.Default) {
+                    fun listen(track: Track) =
+                        Listened(loadMono(files.audio(track.audio)), track.times.getValue(START)..track.times.getValue(END))
+                    placeMarks(listen(reference), others.map { listen(it) }, tolerance)
+                }
+                if (piece !== before) {
+                    message = "The marks changed in the meantime, so nothing was placed. Try again."
+                    return@launch
+                }
+                val times = others.map { it.id }.zip(placement.others).toMap() + (reference.id to placement.times)
+                val unmatched = others.map { it.id }.zip(placement.gaps).toMap()
+                    .mapValues { (_, gaps) -> gaps.map { Part(it.start, it.endInclusive) } }
+                change(before.replaceMarks(placement.times.size, times, unmatched))
+                if (upper != reference.id) showUpper(reference.id)
+                if (message == null) {
+                    message = "Placed ${placement.times.size} marks. Parts that could not be matched have an orange band: " +
+                        "show each track as lower and press G to go through them. Ctrl+Z brings the old marks back."
+                }
+            } catch (e: Exception) {
+                message = "Could not place marks: ${e.message}"
+            } catch (e: OutOfMemoryError) {
+                message = "Not enough memory to compare these tracks"
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    /** The unmatched parts of the tracks on screen, on the time axis. */
+    val unmatchedOnAxis: List<ClosedRange<Double>> by derivedStateOf {
+        listOfNotNull(upper, lower).flatMap { id ->
+            piece?.tracks?.firstOrNull { it.id == id }?.unmatched.orEmpty().map { toAxis(id, it.from)..toAxis(id, it.to) }
+        }
+    }
+
+    /** The unmatched part that is being repeated, or else the one at the playhead. */
+    private fun partHere(): Pair<String, Part>? {
+        val parts = listOfNotNull(lower, upper).flatMap { id -> piece!!.track(id).unmatched.map { id to it } }
+        fun axis(part: Pair<String, Part>) = toAxis(part.first, part.second.from)..toAxis(part.first, part.second.to)
+        val region = loop
+        return parts.firstOrNull { region != null && axis(it).start in region && axis(it).endInclusive in region }
+            ?: parts.firstOrNull { playhead in axis(it) }
+    }
+
+    /** Goes to the next doubtful mark or unmatched part after this one, and repeats the sound around it. */
+    fun checkNext() {
+        val current = piece ?: return
+        val id = listOfNotNull(active, lower, upper).firstOrNull { current.track(it).run { doubtful.isNotEmpty() || unmatched.isNotEmpty() } }
+        if (id == null) {
+            message = "Nothing left to check in these tracks"
+            return
+        }
+        val marks = shownMarks(id)
+        val stops = marks.filter { it.doubtful }.map { it.time to it.mark.id } + current.track(id).unmatched.map { it.from to null }
+        val reached = marks.firstOrNull { active == id && it.mark.id == selectedMark }?.time
+            ?: partHere()?.takeIf { it.first == id }?.second?.from
+            ?: toTrack(id, playhead)
+        val ordered = stops.sortedBy { it.first }
+        val (time, markId) = ordered.firstOrNull { it.first > reached + 1e-6 } ?: ordered.first()
+        active = id
+        selectedMark = markId
+        val part = current.track(id).unmatched.firstOrNull { markId == null && it.from == time }
+        val from = toAxis(id, time) - 1.0
+        val to = if (part == null) from + 2.5 else toAxis(id, part.to) + 1.0
+        if (to - from > visibleSeconds) zoom(visibleSeconds / (to - from) / 1.2)
+        if (from < viewStart || to > viewStart + visibleSeconds) moveView((from + to - visibleSeconds) / 2)
+        loopOver(from..to)
+        playhead = from
+        play()
     }
 
     // Playback

@@ -17,6 +17,14 @@ const val MIN_GAP = 0.005
 @Serializable
 data class Mark(val id: String, val measure: Double? = null)
 
+/** A part of a track, in its own seconds. */
+@Serializable
+data class Part(val from: Double, val to: Double) {
+    init {
+        require(from < to) { "A part must end after it starts" }
+    }
+}
+
 /** One performance. [times] holds the second at which each mark is heard, for the marks placed so far. */
 @Serializable
 data class Track(
@@ -25,12 +33,16 @@ data class Track(
     /** Path relative to the Symphora folder, with forward slashes. */
     val audio: String,
     val times: Map<String, Double> = emptyMap(),
+    /** Marks whose estimated time is uncertain and that nobody has checked yet. */
+    val doubtful: Set<String> = emptySet(),
+    /** Parts that automatic marking could not match with the reference, until somebody has checked them. */
+    val unmatched: List<Part> = emptyList(),
     /** Whether the annotator has declared this track finished. */
     val done: Boolean = false,
 )
 
-/** A mark as shown in a track: [placed] by a human, or else only expected at [time]. */
-data class ShownMark(val mark: Mark, val time: Double, val placed: Boolean)
+/** A mark as shown in a track: [placed], or else only expected at [time]. */
+data class ShownMark(val mark: Mark, val time: Double, val placed: Boolean, val doubtful: Boolean = false)
 
 /** A music piece with its [marks] in musical order. In every track, placed times follow that order. */
 @Serializable
@@ -47,6 +59,7 @@ data class Piece(
         require(reference == null || tracks.any { it.id == reference }) { "The reference is not a track of this piece" }
         for (track in tracks) {
             require(marks.map { it.id }.containsAll(track.times.keys)) { "${track.name} has a time for an unknown mark" }
+            require(track.times.keys.containsAll(track.doubtful)) { "${track.name} doubts a mark it does not have" }
             val times = marks.mapNotNull { track.times[it.id] }
             require(times.zipWithNext().all { (a, b) -> a < b }) { "The marks of ${track.name} are out of order" }
         }
@@ -76,7 +89,7 @@ data class Piece(
             }
             time?.let {
                 previous = it
-                ShownMark(mark, it, placed != null)
+                ShownMark(mark, it, placed != null, mark.id in track(trackId).doubtful)
             }
         }
     }
@@ -94,7 +107,7 @@ data class Piece(
     fun moveMark(trackId: String, markId: String, time: Double): Piece {
         val room = room(trackId, markId)
         if (room.isEmpty()) return this
-        return withTrack(trackId) { it.copy(times = it.times + (markId to time.coerceIn(room))) }
+        return withTrack(trackId) { it.copy(times = it.times + (markId to time.coerceIn(room)), doubtful = it.doubtful - markId) }
     }
 
     /** Places the first or last mark of the piece, or returns null when other marks are in the way. */
@@ -134,24 +147,54 @@ data class Piece(
         return shared.any { it < time } && shared.any { it > time }
     }
 
-    /** Places marks at new times in one track, wherever they were; its other marks stay, and stop the new ones. */
-    fun placeMarks(trackId: String, times: Map<String, Double>): Piece {
-        val cleared = withTrack(trackId) { it.copy(times = it.times - times.keys) }
-        return marks.filter { it.id in times }.fold(cleared) { piece, mark ->
+    /**
+     * Places marks at new times in one track, wherever they were; its other marks stay, and stop the
+     * new ones. Those in [doubtful] are flagged for checking.
+     */
+    fun placeMarks(trackId: String, times: Map<String, Double>, doubtful: Set<String> = emptySet()): Piece {
+        val cleared = withTrack(trackId) { it.copy(times = it.times - times.keys, doubtful = it.doubtful - times.keys) }
+        val placed = marks.filter { it.id in times }.fold(cleared) { piece, mark ->
             piece.moveMark(trackId, mark.id, times.getValue(mark.id))
         }
+        return placed.withTrack(trackId) { it.copy(doubtful = it.doubtful + doubtful.filter { id -> id in it.times }) }
     }
+
+    /**
+     * Replaces all marks between start and end. [times] has, for each track, the time of every new
+     * mark or null where the track does not get it; [unmatched] the parts to check. Other tracks
+     * keep only their start and end.
+     */
+    fun replaceMarks(count: Int, times: Map<String, List<Double?>>, unmatched: Map<String, List<Part>>): Piece {
+        val ids = List(count) { "m${it + 1}" }
+        return copy(
+            marks = marks.filter { it.id == START } + ids.map { Mark(it) } + marks.filter { it.id == END },
+            tracks = tracks.map { track ->
+                val placed = ids.zip(times[track.id].orEmpty()).mapNotNull { (id, time) -> time?.let { id to it } }
+                track.copy(
+                    times = track.times.filterKeys { it == START || it == END } + placed,
+                    doubtful = emptySet(),
+                    unmatched = unmatched[track.id].orEmpty(),
+                )
+            },
+        )
+    }
+
+    /** Removes a part from those to check. */
+    fun settle(trackId: String, part: Part): Piece = withTrack(trackId) { it.copy(unmatched = it.unmatched - part) }
+
+    /** Confirms that doubtful marks are right where they are. */
+    fun trust(trackId: String, markIds: Set<String>): Piece = withTrack(trackId) { it.copy(doubtful = it.doubtful - markIds) }
 
     /** Takes marks out of one track, to be placed again. A mark that no track has any more disappears. */
     fun unplace(trackId: String, markIds: Set<String>): Piece {
-        val changed = withTrack(trackId) { it.copy(times = it.times - markIds) }
+        val changed = withTrack(trackId) { it.copy(times = it.times - markIds, doubtful = it.doubtful - markIds) }
         return changed.copy(marks = marks.filter { mark -> mark.id !in markIds || changed.tracks.any { mark.id in it.times } })
     }
 
     /** Removes a mark from the piece, and so from every track. */
     fun removeMark(markId: String): Piece = copy(
         marks = marks.filter { it.id != markId },
-        tracks = tracks.map { it.copy(times = it.times - markId) },
+        tracks = tracks.map { it.copy(times = it.times - markId, doubtful = it.doubtful - markId) },
     )
 
     /** Sets the musical position of a mark, or returns null when it would go backwards. */

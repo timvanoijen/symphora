@@ -35,7 +35,7 @@ class AlignmentTest {
         val second = pitches.indices.map { time.also { _ -> time += if (it == 30) 2.5 else random.nextDouble(0.25, 0.6) } }
         val a = play(first.zip(pitches), first.last() + 3, 0.0, 6000.0)
         val b = play(second.zip(pitches), second.last() + 3, 0.3, 2000.0)
-        val map = align(a, first.first()..first.last(), b, second.first()..second.last())
+        val map = Listened(a, first.first()..first.last()).align(Listened(b, second.first()..second.last()))
         val errors = first.indices.map { abs(map(first[it]) - second[it]) }
         assertTrue(errors.sorted()[errors.size / 2] < 0.02, "median ${errors.sorted()[errors.size / 2]}")
         assertTrue(errors.max() < 0.08, "errors $errors")
@@ -44,9 +44,21 @@ class AlignmentTest {
     @Test
     fun `keeps the given ends and survives silence and tiny parts`() {
         val silence = ShortArray(5 * RATE)
-        val map = align(silence, 1.0..3.0, silence, 0.5..4.5)
+        val map = Listened(silence, 1.0..3.0).align(Listened(silence, 0.5..4.5))
         assertEquals(0.5, map(1.0), 1e-9)
         assertEquals(4.5, map(3.0), 1e-9)
-        assertEquals(1.01, align(silence, 1.0..1.02, silence, 1.0..1.02)(1.01), 1e-9)
+        val tiny = Listened(silence, 1.0..1.02)
+        assertEquals(1.01, tiny.align(tiny)(1.01), 1e-9)
+    }
+
+    @Test
+    fun `routes through other recordings outvote a mistake and reveal doubt`() {
+        assertEquals(0.0, combine(10.0, 10.0, emptyList()).doubt)
+        assertEquals(0.5, combine(10.0, 10.5, emptyList()).doubt)
+        assertEquals(1.0, combine(10.0, 10.0, listOf(11.0)).doubt)
+        val outvoted = combine(12.0, 12.0, listOf(10.0, 10.01, 10.02))
+        assertEquals(10.015, outvoted.time, 1e-9)
+        assertTrue(outvoted.doubt < 0.02)
+        assertTrue(combine(10.0, 10.0, listOf(11.0, 12.0)).doubt >= 1.0)
     }
 }

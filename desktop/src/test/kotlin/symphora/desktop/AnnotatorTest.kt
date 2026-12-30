@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import org.jetbrains.skia.Image
 import symphora.core.END
+import symphora.core.Part
 import symphora.core.Piece
 import symphora.core.START
 
@@ -337,12 +338,81 @@ class AnnotatorTest {
         for (index in notes.indices) assertTrue(error(index) < 0.06, "mark $index is ${error(index)} off")
         assertEquals(before.track("one"), state.piece!!.track("one"))
         assertEquals(before.track("two").times[END], time("two", END))
+        assertTrue(state.piece!!.track("two").doubtful.isEmpty(), "${state.piece!!.track("two").doubtful}")
         shoot("estimated")
         state.undo()
         state.undo()
         assertEquals(before, state.piece)
         state.showHelp = true
         shoot("help")
+    }
+
+    @Test
+    fun `other tracks help to estimate, and doubtful marks are checked one by one`() {
+        openTwoTracks()
+        markBoundaries()
+        val thirdNotes = List(17) { 0.5 + it * 0.6 }
+        state.importTracks(listOf(performance("Three", thirdNotes, 12)))
+        waitFor("import") { state.busy == null }
+        state.showLower("three")
+        waitFor("clip") { "three" in state.clips }
+        state.active = "three"
+        state.seek(state.toAxis("three", thirdNotes.first()))
+        state.markStart()
+        state.seek(state.toAxis("three", thirdNotes.last()))
+        state.markEnd()
+        state.showLower("two")
+        waitFor("clip") { "two" in state.clips }
+        for (note in listOf(4, 8, 12)) state.addMark("one", firstNotes[note])
+        state.estimateAll()
+        assertTrue("checking: 1" in state.busy!!)
+        waitFor("estimate") { state.busy == null }
+        assertEquals(secondNotes[8], time("two", "m2")!!, 0.05)
+
+        val piece = state.piece!!
+        files.save("doubts", piece.placeMarks("two", mapOf("m1" to secondNotes[4], "m3" to secondNotes[12]), setOf("m1", "m3")))
+        state.openPiece("doubts")
+        waitFor("clips") { state.clips.size == 2 }
+        shoot("doubt")
+        state.checkNext()
+        assertEquals("two" to "m1", state.active to state.selectedMark)
+        state.stop()
+        state.acceptSelected()
+        state.checkNext()
+        assertEquals("m3", state.selectedMark)
+        state.stop()
+        state.nudgeSelected(0.01)
+        assertTrue(state.piece!!.track("two").doubtful.isEmpty())
+    }
+
+    @Test
+    fun `marks are placed in all tracks at once and unmatched parts can be settled`() {
+        openTwoTracks()
+        markBoundaries()
+        state.addMark("one", 3.3)
+        val before = state.piece!!
+        state.placeAutomatically(0.05)
+        assertTrue("reference" in state.message!!)
+        state.toggleReference("one")
+        state.placeAutomatically(0.05)
+        waitFor("placement") { state.busy == null }
+        assertTrue(state.piece!!.marks.size in 3..8, "${state.piece!!.marks}")
+        for (i in firstNotes.indices) assertEquals(secondNotes[i], state.toTrack("two", firstNotes[i]), 0.1, "note $i")
+        state.undo()
+        assertEquals(before.tracks, state.piece!!.tracks)
+
+        val parts = listOf(Part(3.0, 4.5), Part(8.0, 9.5))
+        files.save("gaps", before.replaceMarks(2, mapOf("one" to listOf(2.5, 6.0), "two" to listOf(null, 8.0)), mapOf("two" to parts)))
+        state.openPiece("gaps")
+        waitFor("clips") { state.clips.size == 2 }
+        shoot("unmatched")
+        state.checkNext()
+        assertEquals("two", state.active)
+        state.checkNext()
+        assertTrue(state.toAxis("two", 8.0) in state.loop!!)
+        state.stop()
+        state.acceptSelected()
+        assertEquals(listOf(parts[0]), state.piece!!.track("two").unmatched)
     }
 
     @Test

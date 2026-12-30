@@ -61,6 +61,7 @@ fun Lane(state: Annotator, trackId: String, color: Color, modifier: Modifier = M
             .pointerInput(state) { scrollGestures(state) },
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            for (part in state.unmatchedOnAxis) drawUnmatched(state.xOf(part.start), state.xOf(part.endInclusive))
             state.clips[trackId]?.let { drawWave(it, color) { x -> state.toTrack(trackId, state.viewStart + x / state.pixelsPerSecond) } }
             drawMarks(state, trackId, measurer)
         }
@@ -77,6 +78,13 @@ fun Lane(state: Annotator, trackId: String, color: Color, modifier: Modifier = M
 }
 
 private fun Annotator.xOf(time: Double) = ((time - viewStart) * pixelsPerSecond).toFloat()
+
+/** A band behind the waveform, with a solid edge that stays visible when the waveform fills the lane. */
+private fun DrawScope.drawUnmatched(from: Float, to: Float) {
+    val edge = 5.dp.toPx()
+    drawRect(Colors.unmatched.copy(alpha = 0.3f), Offset(from, 0f), Size(to - from, size.height))
+    drawRect(Colors.unmatched, Offset(from, size.height - edge), Size(to - from, edge))
+}
 
 private inline fun DrawScope.drawWave(clip: Clip, color: Color, timeAt: (Double) -> Double) {
     if (clip.peak == 0f) return
@@ -116,7 +124,7 @@ private fun layOutMarks(state: Annotator, trackId: String, measurer: TextMeasure
         val x = state.xOf(state.toAxis(trackId, shown.time))
         if (x < -100 || x > laneWidth + 10) return@mapNotNull null
         if (shown.mark.id !in state.selectedMarks && x <= labelsEnd) return@mapNotNull PlacedLabel(shown, x, null)
-        val name = nameOf(shown.mark, marks.indexOf(shown.mark)) + if (shown.placed) "" else " ?"
+        val name = nameOf(shown.mark, marks.indexOf(shown.mark)) + if (!shown.placed) " ?" else if (shown.doubtful) " !" else ""
         PlacedLabel(shown, x, measurer.measure(name, TextStyle(Color.Black, 11.sp))).also { labelsEnd = x + it.width + 2 }
     }
 }
@@ -126,7 +134,7 @@ private fun DrawScope.drawMarks(state: Annotator, trackId: String, measurer: Tex
         val x = label.x
         val placed = label.shown.placed
         val selected = label.shown.mark.id in state.selectedMarks
-        val color = if (selected) Colors.selected else Colors.mark
+        val color = if (selected) Colors.selected else if (label.shown.doubtful) Colors.doubtful else Colors.mark
         val dashes = if (placed) null else PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
         val width = if (selected && state.active == trackId) 2.5f else 1.2f
         drawLine(color.copy(alpha = if (placed) 0.9f else 0.6f), Offset(x, 0f), Offset(x, size.height), width, pathEffect = dashes)
@@ -243,6 +251,9 @@ fun Overview(state: Annotator, modifier: Modifier = Modifier) {
     ) {
         val start = state.extent.start
         val scale = size.width / (state.extent.endInclusive - start)
+        for (part in state.unmatchedOnAxis) {
+            drawUnmatched(((part.start - start) * scale).toFloat(), ((part.endInclusive - start) * scale).toFloat())
+        }
         state.upper?.let { state.clips[it] }?.let { clip ->
             drawWave(clip, Colors.upper.copy(alpha = 0.5f)) { x -> start + x / scale }
         }
