@@ -6,7 +6,7 @@ Written 2026-12-29 from a shared ChatGPT conversation. That copy held ChatGPT's 
 
 Agreed so far: the settled decisions and the tracker, controller and training design below.
 
-The first version of the annotation tool exists (see "Annotation tool"). Next: Tim tries it on real recordings, then annotates the 3-5 performances for the first experiment, which completes milestone 1.
+The first version of the annotation tool exists (see "Annotation tool"). Next: Tim tries it on real recordings, then places marks automatically in the 3-5 performances for the first experiment, which completes milestone 1.
 
 ## Vision
 
@@ -115,13 +115,21 @@ Requirements from Tim: load several tracks of one piece easily, mark start and e
 - Clearing marks takes them out of one track only, where they turn dashed again; deleting a mark from all tracks is a separate action.
 - **Estimating marks**: marking by hand took too long, so the marks of the active track are estimated from the reference with dynamic time warping, for everything between start and end or for a selected part (then anchored at the nearest shared marks around it). The marks of the reference never change. This is an offline aid; it does not reopen the decision against a DTW tracker.
 - **Doubt**: a whole-track estimate also goes through every other track with a start and end, and through a second set of features. The middle answer is used; marks on which these differ by more than 60 ms are flagged `doubtful` in the JSON until a human moves or accepts them. Leave doubtful marks out of training rather than requiring that every mark is perfect.
-- **Placing marks automatically**: one alignment run compares the reference with every other track that has a start and end. Marks go on as few detected notes as keep linear interpolation within a chosen tolerance (50, 100 or 200 ms) in every track, so free playing gets more marks. It replaces all marks between start and end. A track gets no mark where it could not be matched; longer parts like that are saved as `unmatched`, shown as orange bands and left for a human to check. Running it repeatedly was considered and dropped: the alignment does not depend on the marks (Tim, 2026-12-30). Leave unmatched parts out of training.
+- **Placing marks automatically**: one alignment run compares the reference with every other track that has a start and end. Marks go on as few detected notes as keep linear interpolation within a chosen tolerance (50, 100 or 200 ms) in every track, so free playing gets more marks. It replaces all marks between start and end. A track gets no mark where it could not be matched; longer parts like that are saved as `unmatched`, shown as orange bands and left for a human to check. Running it repeatedly was considered and dropped: the alignment does not depend on the marks (Tim, 2026-12-30). See "Training data from automatic marks".
 - **Measured accuracy** (2026-12-30): on synthesized audio of 5 pianists in each of 4 slow Chopin pieces from ASAP, the typical error at beats with a note was 5-13 ms; 0.1-6.5% were more than 100 ms off, mostly in dense figuration. The doubt flag catches only part of those, so it is a guide and not a guarantee. On the nocturne: 4-13 of 74 marks in doubt per recording.
-- A mark added in the reference is placed only there; other tracks show a dashed suggestion until it is estimated or placed. A mark added in another track is also placed in the reference, by linear interpolation. Until corrected, that one carries little information, so train only on tracks flagged as done.
+- A mark added in the reference is placed only there; other tracks show a dashed suggestion until it is estimated or placed. A mark added in another track is also placed in the reference, by linear interpolation. Until corrected, that one carries little information.
 - Each track can be flagged as **done**, as a reminder for the annotator. Automatic placement refuses to run while a track is done.
 - The **measure** of a mark is optional. The tracker needs only the correspondence between tracks; measures are for people, and can be filled in later. A standstill is two marks with the same measure.
 - Imported recordings are decoded once to `data/converted/<piece>/<track>.wav`, and times refer to that file. MP3 decoders disagree by tens of milliseconds about where a recording begins, so the Python code must read the same WAV. The original downloads are kept by hand in `data/raw/<piece>/`.
 - Annotations are saved after every change to `annotations/<piece>.json`.
+
+### Training data from automatic marks (Tim, 2026-12-30)
+
+- The training set is made with automatic placement only. Orange (unmatched) parts are left out instead of corrected by hand; what remains is enough for the tracker, which only sees a bounded stretch of live audio. On the nocturne the orange parts are 11-18% of each recording, at most 8.6 s long.
+- The manual tools stay, for difficult ritenutos and cadenzas later. A part that a human has corrected and accepted is no longer orange, and counts for training again.
+- For a pair of tracks without the reference, leave out the orange parts of both.
+- **[proposal]** Leave these parts out of the error that is trained on, but still play their audio to the LSTM. Cutting them out would leave many fragments of a few seconds, too short to learn to use its memory.
+- **[proposal]** Report how much of each kind of passage is left out. Fast figuration and very free playing are left out most, so scores say little about them; check a few such passages by hand for the test pianist.
 
 ## Repository structure [proposal]
 
@@ -141,7 +149,7 @@ The annotation tool is Kotlin here, where the chat suggested Python with PySide6
 
 Each ends in something that can be run and judged.
 
-1. **Annotation tool.** First version built, see "Annotation tool". Done when the 3-5 performances for the first experiment are annotated.
+1. **Annotation tool.** First version built, see "Annotation tool". Done when the 3-5 performances for the first experiment have automatic marks that sound right on a listen-through.
 2. **Dataset and evaluation.** Turn annotated pairs into training examples, and replay a recording as if live to report the error in milliseconds and beats, including how often tracking gets lost.
 3. **LSTM tracker, offline.** Synthetic data, training, evaluation on unseen pianists. Start with short passages, then add rubato, pauses, repeated themes and full movements while keeping the easy examples. First check that it can learn a single pair by heart, then add data.
 4. **Offline accompaniment.** Render the orchestra to a file from the tracked positions and listen. Tests the musical result before any real-time work.
