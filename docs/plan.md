@@ -154,7 +154,26 @@ Nobody had looked at this piece while designing or adjusting the tracker. All 12
 - The models trained on both pieces made no jumps here, so the returning theme did not mislead them. It also means that re-finding was not needed, and so not tested, on this piece.
 - A second training piece made little difference. This piece may be too easy to show one: its orange share is only 0-8%.
 - Errors above 300 ms are more often early (6%) than late (2%): the tracker runs ahead more than it lags.
-- Still missing: a comparison with live DTW, which is a stronger opponent than the highest similarity.
+- Live DTW turned out to be a stronger opponent, see below.
+
+### Live DTW against the LSTM, and the controller (2026-12-30)
+
+Live DTW hears only the past, like the LSTM, but keeps the cost of the best path to every place in the whole reference. It was tried on the raw CQT, and on the fingerprints that the comparing model learned together with its LSTM. All pairs, each piece unknown to the models, two training runs each:
+
+| Within 300 ms / more than 2 s off / typical error | Nocturne | Fantaisie-Impromptu | Für Elise |
+|---|---|---|---|
+| Raw CQT with live DTW | 89% / 1.0% / 0.067 s | 89% / 3.0% / 0.052 s | 90% / 0.4% / 0.037 s |
+| LSTM | 90% / 1-2% / 0.063 s | 88-90% / 2-5% / 0.055 s | 91-92% / 0.0-0.1% / 0.048 s |
+| **Learned fingerprints with live DTW** | **94% / 0.1-0.2% / 0.051-0.053 s** | **95% / 0.3% / 0.047-0.048 s** | **96% / 0.0% / 0.032-0.034 s** |
+
+- Fingerprints with DTW are best on every piece and in every training run. The learned comparison of sounds is the valuable part; the LSTM behind it is not yet better than DTW.
+- DTW needed one correction. The features describe sound of about 0.17 s ago, so with a slow soloist the match is too far ahead. The LSTM had learned to allow for that by itself.
+- DTW's settings and this delay were chosen on the two Chopin pieces, not on Für Elise.
+- Possible bias: the marks come from offline DTW, which may favour live DTW. Marks checked by ear are needed to be sure.
+- Giving the LSTM loudness and newly struck notes, live and in the window, did not help and was removed: it ran ahead just as often.
+- **Controller**: kp 1.5, kd 0, estimated speed averaged over 0.25 s, the middle error of the last 0.45 s, at most 2 per second change of speed. Chosen from 45 combinations on the Chopin pieces. On Für Elise the orchestra is typically 0.084 s off and 90% of the time within 300 ms, so the controller now loses more than the tracker. With the LSTM the result is about as exact, but the speed changes nearly twice as much.
+- `tracker.render` lets the reference play along with a live recording, in a stereo file in `data/rendered/`.
+- **[proposal]** Use fingerprints with live DTW as the tracker, and look for the LSTM's place on top of it: predicting speed and what comes next, which DTW cannot do.
 
 ## Annotation tool (first version, 2026-12-29)
 

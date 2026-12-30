@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from tracker import data
+from tracker import data, dtw
 from tracker.data import HALF, NOTES, RATE, Batch, Pair, Recording
 from tracker.features import FINE_RATE, LOWEST_NOTE, features
 from tracker.model import FASTEST, MODELS, advance, best_place, offsets, windows
@@ -144,3 +144,14 @@ def test_following_and_training_see_the_same_and_only_the_past(name):
     changed = live.clone()
     changed[:, 20:] = torch.rand(2, 20, 2, NOTES)
     assert torch.allclose(model.follow(changed, reference, start)[0][:, :20], positions[:, :20], atol=1e-3)
+
+
+def test_live_dtw_follows_a_changing_tempo_and_never_looks_ahead():
+    sound = torch.nn.functional.normalize(torch.randn(1, 600, 32, generator=torch.Generator().manual_seed(4)), dim=-1)
+    truth = torch.cat([torch.arange(100, 200), torch.arange(200, 300, 2), torch.arange(300, 350).repeat_interleave(2)])
+    live = sound[:, truth]
+    positions = dtw.follow(live, sound, torch.tensor([100.0]), dtw.Costs(0.1, 0.1))
+    assert (positions[0] - truth).abs().max() < 1
+    changed = live.clone()
+    changed[:, 120:] = 0
+    assert torch.equal(dtw.follow(changed, sound, torch.tensor([100.0]), dtw.Costs(0.1, 0.1))[:, :120], positions[:, :120])

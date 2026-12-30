@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from tracker.data import HALF, RATE, ROOT, Batch, Pair, batch, load_piece, smooth_noise
-from tracker.evaluate import HEADER, average, line, measure
+from tracker.evaluate import HEADER, Concerts, average, line
 from tracker.model import MODELS, Tracker, advance, loss
 
 STEPS = 400
@@ -53,6 +53,7 @@ def train(model: Tracker, pairs: list[Pair], checks: list[Pair], options: argpar
         random.bit_generator.state = saved["random"]
         done, before = saved["update"], saved["seconds"]
         print(f"Continuing after update {done}")
+    concerts = Concerts(checks) if checks else None
     recent, began = [], time.time() - before
     for update in range(done + 1, updates + 1):
         made = batch(pairs, random, size, STEPS, REFERENCE_STEPS)
@@ -76,8 +77,8 @@ def train(model: Tracker, pairs: list[Pair], checks: list[Pair], options: argpar
                 "random": random.bit_generator.state, "update": update, "seconds": time.time() - began,
             }, unfinished)
             unfinished.replace(path)
-            if checks:
-                print(line("   check", average([measure(model.follow, pair) for pair in checks])), flush=True)
+            if concerts:
+                print(line("   check", average(concerts.measure(model.follow(concerts.live, concerts.reference, concerts.start)[0]))), flush=True)
 
 
 def main():
