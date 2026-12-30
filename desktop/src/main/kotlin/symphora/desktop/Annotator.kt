@@ -50,7 +50,17 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
 
     /** The track that new marks go to. */
     var active by mutableStateOf<String?>(null)
-    var selectedMark by mutableStateOf<String?>(null)
+    var selectedMarks by mutableStateOf(emptySet<String>())
+        private set
+    private var lastSelected: String? = null
+
+    /** The selected mark when there is exactly one. */
+    var selectedMark: String?
+        get() = selectedMarks.singleOrNull()
+        set(value) {
+            selectedMarks = setOfNotNull(value)
+            lastSelected = value
+        }
     var drag by mutableStateOf<Drag?>(null)
         private set
     val clips = mutableStateMapOf<String, Clip>()
@@ -279,7 +289,7 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         }
         piece = new
         updateAudibleMap()
-        if (new.marks.none { it.id == selectedMark }) selectedMark = null
+        selectedMarks = selectedMarks.filter { id -> new.marks.any { it.id == id } }.toSet()
         attempt("NOT SAVED") { files.save(pieceId!!, new) }
     }
 
@@ -356,9 +366,35 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         piece?.let { change(it.moveMark(id, mark, shown.time + seconds)) }
     }
 
+    fun toggleSelected(markId: String) {
+        selectedMarks = if (markId in selectedMarks) selectedMarks - markId else selectedMarks + markId
+        lastSelected = markId
+    }
+
+    /** Adds all marks from the last selected one up to [markId] to the selection. */
+    fun selectUpTo(markId: String) {
+        val ids = piece?.marks.orEmpty().map { it.id }
+        val from = ids.indexOf(lastSelected).takeIf { it >= 0 } ?: ids.indexOf(markId)
+        val to = ids.indexOf(markId)
+        selectedMarks = selectedMarks + ids.subList(minOf(from, to), maxOf(from, to) + 1)
+        lastSelected = markId
+    }
+
+    /** Takes the selected marks out of the active track, so that they can be placed again. */
+    fun unplaceSelected() {
+        val id = active ?: return
+        val current = piece ?: return
+        if (selectedMarks.isEmpty()) return
+        if (selectedMarks.none { it in current.track(id).times }) {
+            message = "This track does not have the selected marks yet. Shift+Del deletes them from all tracks."
+            return
+        }
+        change(current.unplace(id, selectedMarks))
+    }
+
+    /** Deletes the selected marks from all tracks. */
     fun removeSelected() {
-        val mark = selectedMark ?: return
-        piece?.let { change(it.removeMark(mark)) }
+        piece?.let { change(selectedMarks.fold(it, Piece::removeMark)) }
     }
 
     fun setMeasure(text: String) {
@@ -469,8 +505,15 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         loop = region
     }
 
+    /** Also selects the marks inside, so that a part can be cleared and done again. */
     fun finishLoopSelection() {
         loopOver(loop)
+        val id = active
+        val region = loop
+        if (id != null && region != null) {
+            selectedMarks = shownMarks(id).filter { toAxis(id, it.time) in region }.map { it.mark.id }.toSet()
+            lastSelected = selectedMarks.lastOrNull()
+        }
         loop?.let { if (!isPlaying) playhead = it.start }
     }
 

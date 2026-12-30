@@ -134,6 +134,12 @@ data class Piece(
         return shared.any { it < time } && shared.any { it > time }
     }
 
+    /** Takes marks out of one track, to be placed again. A mark that no track has any more disappears. */
+    fun unplace(trackId: String, markIds: Set<String>): Piece {
+        val changed = withTrack(trackId) { it.copy(times = it.times - markIds) }
+        return changed.copy(marks = marks.filter { mark -> mark.id !in markIds || changed.tracks.any { mark.id in it.times } })
+    }
+
     /** Removes a mark from the piece, and so from every track. */
     fun removeMark(markId: String): Piece = copy(
         marks = marks.filter { it.id != markId },

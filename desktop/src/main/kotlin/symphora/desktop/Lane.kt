@@ -21,10 +21,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -37,6 +39,7 @@ import kotlin.math.pow
 import symphora.core.END
 import symphora.core.Mark
 import symphora.core.START
+import symphora.core.ShownMark
 import symphora.desktop.audio.Clip
 
 private const val GRAB_DISTANCE = 7
@@ -54,7 +57,7 @@ fun Lane(state: Annotator, trackId: String, color: Color, modifier: Modifier = M
             .background(if (state.active == trackId) Color(0xFF1F2329) else Colors.background)
             .clipToBounds()
             .onSizeChanged { state.resizeView(it.width.toDouble()) }
-            .pointerInput(state) { laneGestures(state, { currentTrack }, focus) }
+            .pointerInput(state) { laneGestures(state, { currentTrack }, focus, measurer) }
             .pointerInput(state) { scrollGestures(state) },
     ) {
         Canvas(Modifier.fillMaxSize()) {
@@ -100,32 +103,46 @@ fun nameOf(mark: Mark, index: Int): String {
     return if (mark.measure == null) name else "$name · m${mark.measure.toString().removeSuffix(".0")}"
 }
 
-private fun DrawScope.drawMarks(state: Annotator, trackId: String, measurer: TextMeasurer) {
+private class PlacedLabel(val shown: ShownMark, val x: Float, val text: TextLayoutResult?) {
+    val width get() = if (text == null) 0f else text.size.width + 8f
+    val height get() = if (text == null) 0f else text.size.height + 2f
+}
+
+/** The marks on screen from left to right, with a label where there is room for one. */
+private fun layOutMarks(state: Annotator, trackId: String, measurer: TextMeasurer, laneWidth: Int): List<PlacedLabel> {
     val marks = state.piece?.marks.orEmpty()
     var labelsEnd = Float.NEGATIVE_INFINITY
-    for (shown in state.shownMarks(trackId)) {
+    return state.shownMarks(trackId).mapNotNull { shown ->
         val x = state.xOf(state.toAxis(trackId, shown.time))
-        if (x < -100 || x > size.width + 10) continue
-        val selected = state.selectedMark == shown.mark.id
+        if (x < -100 || x > laneWidth + 10) return@mapNotNull null
+        if (shown.mark.id !in state.selectedMarks && x <= labelsEnd) return@mapNotNull PlacedLabel(shown, x, null)
+        val name = nameOf(shown.mark, marks.indexOf(shown.mark)) + if (shown.placed) "" else " ?"
+        PlacedLabel(shown, x, measurer.measure(name, TextStyle(Color.Black, 11.sp))).also { labelsEnd = x + it.width + 2 }
+    }
+}
+
+private fun DrawScope.drawMarks(state: Annotator, trackId: String, measurer: TextMeasurer) {
+    for (label in layOutMarks(state, trackId, measurer, size.width.toInt())) {
+        val x = label.x
+        val placed = label.shown.placed
+        val selected = label.shown.mark.id in state.selectedMarks
         val color = if (selected) Colors.selected else Colors.mark
-        val dashes = if (shown.placed) null else PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+        val dashes = if (placed) null else PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
         val width = if (selected && state.active == trackId) 2.5f else 1.2f
-        drawLine(color.copy(alpha = if (shown.placed) 0.9f else 0.6f), Offset(x, 0f), Offset(x, size.height), width, pathEffect = dashes)
-        if (selected || x > labelsEnd) {
-            val name = nameOf(shown.mark, marks.indexOf(shown.mark)) + if (shown.placed) "" else " ?"
-            val text = measurer.measure(name, TextStyle(Color.Black, 11.sp))
-            drawRect(color.copy(alpha = if (shown.placed) 1f else 0.6f), Offset(x, 0f), Size(text.size.width + 8f, text.size.height + 2f))
-            drawText(text, topLeft = Offset(x + 4, 1f))
-            labelsEnd = x + text.size.width + 10
+        drawLine(color.copy(alpha = if (placed) 0.9f else 0.6f), Offset(x, 0f), Offset(x, size.height), width, pathEffect = dashes)
+        if (label.text != null) {
+            drawRect(color.copy(alpha = if (placed) 1f else 0.6f), Offset(x, 0f), Size(label.width, label.height))
+            drawText(label.text, topLeft = Offset(x + 4, 1f))
         }
     }
 }
 
 /**
- * On a mark: click selects, drag moves. Elsewhere: click seeks, double-click adds a mark, drag
- * chooses a part to repeat.
+ * On a mark or its label: click selects, Ctrl+click and Shift+click select more, drag moves.
+ * Elsewhere: click seeks and deselects, double-click adds a mark, drag
+ * chooses a part to repeat and selects the marks in it.
  */
-private suspend fun PointerInputScope.laneGestures(state: Annotator, track: () -> String, focus: FocusManager) {
+private suspend fun PointerInputScope.laneGestures(state: Annotator, track: () -> String, focus: FocusManager, measurer: TextMeasurer) {
     var lastClickTime = 0L
     var lastClickX = 0f
     awaitEachGesture {
@@ -137,11 +154,17 @@ private suspend fun PointerInputScope.laneGestures(state: Annotator, track: () -
 
         val downX = down.position.x
         val downTime = timeAt(downX)
-        val grabbed = state.shownMarks(trackId)
-            .map { it to state.xOf(state.toAxis(trackId, it.time)) }
-            .filter { (_, x) -> abs(x - downX) <= GRAB_DISTANCE.dp.toPx() }
-            .minByOrNull { (_, x) -> abs(x - downX) }
-        if (grabbed != null) state.selectedMark = grabbed.first.mark.id
+        val labels = layOutMarks(state, trackId, measurer, size.width)
+        val grabbed = labels.lastOrNull { downX in it.x..it.x + it.width && down.position.y <= it.height }
+            ?: labels.filter { abs(it.x - downX) <= GRAB_DISTANCE.dp.toPx() }.minByOrNull { abs(it.x - downX) }
+        val markId = grabbed?.shown?.mark?.id
+        val modifiers = currentEvent.keyboardModifiers
+        if (modifiers.isCtrlPressed || modifiers.isShiftPressed) {
+            // A near miss does nothing, so that it does not lose the selection.
+            if (markId != null) if (modifiers.isShiftPressed) state.selectUpTo(markId) else state.toggleSelected(markId)
+            return@awaitEachGesture
+        }
+        if (markId != null) state.selectedMark = markId
 
         var dragging = false
         var x = downX
@@ -153,8 +176,8 @@ private suspend fun PointerInputScope.laneGestures(state: Annotator, track: () -
             if (abs(x - downX) > DRAG_SLOP.dp.toPx()) dragging = true
             if (dragging) {
                 if (grabbed != null) {
-                    val time = timeAt(grabbed.second + x - downX)
-                    state.dragTo(trackId, grabbed.first.mark.id, state.toTrack(trackId, time))
+                    val time = timeAt(grabbed.x + x - downX)
+                    state.dragTo(trackId, grabbed.shown.mark.id, state.toTrack(trackId, time))
                 } else {
                     val time = timeAt(x)
                     state.selectLoop(minOf(downTime, time)..maxOf(downTime, time))
@@ -176,6 +199,7 @@ private suspend fun PointerInputScope.laneGestures(state: Annotator, track: () -
             else -> {
                 lastClickTime = down.uptimeMillis
                 lastClickX = downX
+                state.selectedMark = null
                 state.loopOver(null)
                 state.seek(downTime)
             }

@@ -4,6 +4,7 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerKeyboardModifiers
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
@@ -88,8 +89,8 @@ class AnnotatorTest {
         frame()
     }
 
-    private fun pointer(type: PointerEventType, x: Double, y: Double, time: Long, button: PointerButton? = null) {
-        scene.sendPointerEvent(type, Offset(x.toFloat(), y.toFloat()), timeMillis = time, button = button)
+    private fun pointer(type: PointerEventType, x: Double, y: Double, time: Long, button: PointerButton? = null, keys: PointerKeyboardModifiers? = null) {
+        scene.sendPointerEvent(type, Offset(x.toFloat(), y.toFloat()), timeMillis = time, button = button, keyboardModifiers = keys)
         frame()
     }
 
@@ -104,6 +105,12 @@ class AnnotatorTest {
         pointer(PointerEventType.Move, x, y, pointerTime)
         press(x, y)
         release(x, y)
+    }
+
+    private fun click(x: Double, y: Double, keys: PointerKeyboardModifiers) {
+        pointerTime += 1000
+        pointer(PointerEventType.Press, x, y, pointerTime, PointerButton.Primary, keys)
+        pointer(PointerEventType.Release, x, y, pointerTime + 40, PointerButton.Primary, keys)
     }
 
     private fun dragMark(from: Double, to: Double, y: Double) {
@@ -250,6 +257,62 @@ class AnnotatorTest {
         assertNull(state.piece!!.reference)
         state.toggleDone("one")
         assertFalse(state.piece!!.track("one").done)
+    }
+
+    @Test
+    fun `any mark can be deleted by clicking its label, and several at once`() {
+        openTwoTracks()
+        markBoundaries()
+        for (time in 2..7) state.addMark("one", time.toDouble())
+        frame()
+        fun ids() = state.piece!!.marks.map { it.id }
+        val labels = 160.0
+        click(x(3.0) + 14, labels)
+        assertEquals("m2", state.selectedMark)
+        state.removeSelected()
+        assertEquals(listOf(START, "m1", "m3", "m4", "m5", "m6", END), ids())
+
+        click(x(2.0), 300.0)
+        click(x(4.0), 300.0, PointerKeyboardModifiers(isCtrlPressed = true))
+        assertEquals(setOf("m1", "m3"), state.selectedMarks)
+        click(x(6.0), 300.0, PointerKeyboardModifiers(isShiftPressed = true))
+        click(x(4.0), 300.0, PointerKeyboardModifiers(isCtrlPressed = true))
+        click(x(6.5), 300.0, PointerKeyboardModifiers(isCtrlPressed = true))
+        assertEquals(setOf("m1", "m4", "m5"), state.selectedMarks)
+        shoot("selection")
+        state.removeSelected()
+        assertEquals(listOf(START, "m3", "m6", END), ids())
+        assertTrue(state.selectedMarks.isEmpty())
+        state.undo()
+        assertEquals(7, ids().size)
+
+        click(x(7.0), 300.0)
+        click(x(7.5), 300.0)
+        assertTrue(state.selectedMarks.isEmpty())
+    }
+
+    @Test
+    fun `a segment of one track can be cleared and placed again`() {
+        openTwoTracks()
+        markBoundaries()
+        for (time in 2..7) state.addMark("one", time.toDouble())
+        frame()
+        val before = state.piece!!
+        dragMark(x(2.5), x(5.5), 650.0)
+        assertEquals(setOf("m2", "m3", "m4"), state.selectedMarks)
+        assertEquals("two", state.active)
+        state.unplaceSelected()
+        shoot("cleared")
+        assertEquals(before.track("one"), state.piece!!.track("one"))
+        assertEquals(before.marks, state.piece!!.marks)
+        assertEquals(setOf(START, "m1", "m5", "m6", END), state.piece!!.track("two").times.keys)
+        state.seek(3.1)
+        state.placeNext()
+        assertNotNull(time("two", "m2"))
+        assertNull(time("two", "m3"))
+        state.undo()
+        state.undo()
+        assertEquals(before, state.piece)
     }
 
     @Test

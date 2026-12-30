@@ -117,7 +117,9 @@ private fun Toolbar(state: Annotator) {
         Button("End (E)") { state.markEnd() }
         Button("Add mark (M)") { state.addMarkAtPlayhead() }
         Button("Place next (N)") { state.placeNext() }
-        Button("Delete mark (Del)", enabled = state.selectedMark != null) { state.removeSelected() }
+        val selected = state.selectedMarks.size
+        Button(if (selected > 1) "Clear $selected marks (Del)" else "Clear mark (Del)", enabled = selected > 0) { state.unplaceSelected() }
+        Button("Delete in all tracks (Shift+Del)", enabled = selected > 0) { state.removeSelected() }
         Spacer(Modifier.width(8.dp))
         Button("Undo (Ctrl+Z)") { state.undo() }
         Button("Fit (F)") { state.fit() }
@@ -150,10 +152,12 @@ private fun StatusBar(state: Annotator) {
             Label("Measure of mark:")
             key(mark.id) { Field(state, measure, "e.g. 42.5", Modifier.width(80.dp)) { state.setMeasure(it) } }
         }
-        val help = if (mark == null) {
-            "Double-click: add mark · Drag a mark: move it · Drag elsewhere: loop that part · Wheel: zoom · Shift+wheel: scroll"
+        val help = if (state.selectedMarks.size > 1) {
+            "${state.selectedMarks.size} marks selected · Ctrl+click: add or remove one · Shift+click: select up to there · Del: clear them in this track, to place them again"
+        } else if (mark == null) {
+            "Double-click: add mark · Drag a mark: move it · Drag elsewhere: loop that part and select its marks · Wheel: zoom · Shift+wheel: scroll"
         } else {
-            "Drag or , and . : move mark (Shift: finer) · Enter: accept a dashed mark · Esc: deselect"
+            "Drag or , and . : move mark (Shift: finer) · Enter: accept a dashed mark · Ctrl+click or Shift+click: select more · Esc: deselect"
         }
         val message = state.busy ?: state.message
         Label(message ?: help, Modifier.weight(1f), if (message == null) Colors.faint else Colors.selected, lines = 4)
@@ -182,7 +186,7 @@ fun shortcut(state: Annotator, event: KeyEvent): Boolean {
         Key.P -> state.loopAroundMark()
         Key.F -> state.fit()
         Key.Enter -> state.acceptSelected()
-        Key.Delete, Key.Backspace -> state.removeSelected()
+        Key.Delete, Key.Backspace -> if (fine) state.removeSelected() else state.unplaceSelected()
         Key.Comma -> state.nudgeSelected(if (fine) -0.001 else -0.01)
         Key.Period -> state.nudgeSelected(if (fine) 0.001 else 0.01)
         Key.DirectionLeft -> state.seek(state.playhead - if (fine) 0.1 else 1.0)

@@ -79,6 +79,17 @@ class PieceTest {
     }
 
     @Test
+    fun `unplacing keeps a mark for the tracks that still have it`() {
+        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val redo = piece.moveMark("b", id, 9.0).unplace("b", setOf(id))
+        assertEquals(6.0, redo.track("a").times[id])
+        val shown = redo.shownMarks("b").single { it.mark.id == id }
+        assertEquals(false, shown.placed)
+        assertEquals(12.0, shown.time, 1e-9)
+        assertEquals(listOf(START, END), redo.unplace("a", setOf(id)).marks.map { it.id })
+    }
+
+    @Test
     fun `removing a mark removes its times`() {
         val piece = bounded.removeMark(END)
         assertTrue(piece.tracks.none { END in it.times })

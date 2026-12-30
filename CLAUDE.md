@@ -26,7 +26,7 @@ A Gradle multi-module monorepo. `desktop` depends on `core`.
 - `core`: pure Kotlin. Pieces, tracks and marks, the time map between tracks, and the annotation JSON format.
 - `desktop`: Compose Multiplatform desktop app, now the annotation tool. `Annotator` holds all state and actions, `AnnotatorScreen` and `Lane` draw it, `audio/` decodes, stretches and plays.
 
-The app keeps annotations in `annotations/` (to be committed) and recordings in `data/` (ignored by git). `AnnotatorTest` drives the real screen with mouse events and writes pictures to `desktop/build/screenshots`.
+The app keeps annotations in `annotations/` (to be committed) and recordings in `data/` (ignored by git): originals in `raw/<piece>/`, the WAVs it uses in `converted/<piece>/`. `AnnotatorTest` drives the real screen with mouse events and writes pictures to `desktop/build/screenshots`.
 
 The playback thread must not read `derivedStateOf` values: computing them on two threads leaves the UI with stale ones.
 

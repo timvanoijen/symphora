@@ -5,7 +5,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import symphora.core.Piece
 
-/** The files under the Symphora [folder]: `annotations/<piece>.json` and `data/<piece>/<track>.wav`. */
+/** The files under the Symphora [folder]: `annotations/<piece>.json` and `data/converted/<piece>/<track>.wav`. */
 class PieceFiles(val folder: File) {
     private val annotations = File(folder, "annotations")
 
@@ -28,8 +28,8 @@ class PieceFiles(val folder: File) {
     fun newTrack(pieceId: String, name: String, taken: Collection<String>): Pair<String, String> {
         val base = slug(name)
         val id = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base-$it" }
-            .first { it !in taken && !audio("data/$pieceId/$it.wav").exists() }
-        return id to "data/$pieceId/$id.wav"
+            .first { it !in taken && !audio("data/converted/$pieceId/$it.wav").exists() }
+        return id to "data/converted/$pieceId/$id.wav"
     }
 }
 
