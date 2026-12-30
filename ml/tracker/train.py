@@ -9,26 +9,32 @@ import torch
 
 from tracker.data import HALF, RATE, ROOT, Batch, Pair, batch, load_piece, smooth_noise
 from tracker.evaluate import HEADER, average, line, measure
-from tracker.model import MODELS, Tracker, loss
+from tracker.model import MODELS, Tracker, advance, loss
 
 STEPS = 400
 REFERENCE_STEPS = 1000
 
 
 def wrong_centres(made: Batch, random: np.random.Generator) -> torch.Tensor:
-    """Windows that wander around the right place, up to three seconds off."""
+    """Windows that wander around the right place, up to three seconds off, moving as they do when following."""
     size, steps = made.position.shape
     error = np.stack([
         random.uniform(-1.5, 1.5) + random.uniform(0, 1.5) * smooth_noise(random, steps, random.uniform(0.5, 5))
         for _ in range(size)
     ]) * RATE
-    return (made.position + torch.from_numpy(error).float()).round().long()
+    wanted = made.position + torch.from_numpy(error).float()
+    centres = [wanted[:, 0].round().long()]
+    for step in range(1, steps):
+        centres.append(advance(centres[-1], wanted[:, step]))
+    return torch.stack(centres, 1)
 
 
 def own_centres(model: Tracker, made: Batch, random: np.random.Generator) -> torch.Tensor:
-    """Windows where the tracker itself puts them, after a start that is up to 1.5 seconds off."""
+    """Windows where the tracker itself puts them, after a start that is up to 1.5 seconds off.
+
+    Without jumps, because in training the windows of a passage have to follow each other."""
     error = torch.from_numpy(random.uniform(-1.5, 1.5, len(made.position)) * RATE).float()
-    return model.follow(made.live, made.reference, made.position[:, 0] + error)[2]
+    return model.follow(made.live, made.reference, made.position[:, 0] + error, refind=False)[2]
 
 
 def train(model: Tracker, pairs: list[Pair], checks: list[Pair], options: argparse.Namespace, path: Path, about: dict):

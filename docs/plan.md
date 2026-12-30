@@ -124,6 +124,22 @@ Following Diana Hughes, who was kept out of all training and choices, on the tra
 - The score of the best place is a usable but imperfect confidence: when it was at least 0.9 (39% of the time), 2% of the answers were still more than 1 s off.
 - This says nothing about unknown music: the piece itself was in the training data.
 
+### Unknown music and getting lost (2026-12-30)
+
+Each model was trained on one piece (nocturne or Fantaisie-Impromptu, 4-5 recordings each) and followed the other, on all pairs except Diana Hughes'. The typical error was 0.06-0.07 s, about the same as on a known piece: the tracker learns to compare sounds, not the notes of one piece.
+
+Its weak point was getting lost, nearly always at the same few places in the music. In doubt it walked back through the piece until the right place was out of sight. Now **the window never moves back, and forward at most 3 times normal speed**. Share of the time more than 2 s off:
+
+| Following | Before | Rule, old weights | Rule, trained with it (two runs) | The same two runs, with re-finding |
+|---|---|---|---|---|
+| Nocturne (12 pairs) | 11% | 4% | 13%, 4% | 2%, 1% |
+| Fantaisie-Impromptu (20 pairs) | 24% | 1% | 2%, 11% | 2%, 5% |
+
+- The differences between two runs are large, because a few pairs at one difficult place decide them. Training with the rule has not been shown to be better than only following with it. Compare changes on several runs.
+- With only the rule, the tracker could still stand still at a difficult place until the right place was more than 4 s ahead.
+- So **the tracker finds its place again**: every half second it compares the last 8 s of sound with all places from 10 s back to 30 s ahead, and jumps if one is clearly more alike (by 0.25) than where it has been. In a trial all 8 jumps were correct; with 0.15 some were wrong. The setting was chosen on these same two pieces, so check it on new ones, above all where a theme returns within the search range.
+- A soloist who stops and goes back, as in practising, is left for later (Tim, 2026-12-30).
+
 ## Annotation tool (first version, 2026-12-29)
 
 Requirements from Tim: load several tracks of one piece easily, mark start and end intuitively, and compare two annotated tracks by eye and ear, adding and dragging marks where the alignment is not good enough.

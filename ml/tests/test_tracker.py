@@ -7,7 +7,8 @@ import torch
 from tracker import data
 from tracker.data import HALF, NOTES, RATE, Batch, Pair, Recording
 from tracker.features import FINE_RATE, LOWEST_NOTE, features
-from tracker.model import MODELS, offsets, windows
+from tracker.model import FASTEST, MODELS, advance, best_place, offsets, windows
+from tracker.train import wrong_centres
 
 SOUND_RATE = 44100
 
@@ -83,13 +84,58 @@ def test_offsets_fall_between_steps():
     assert offsets(scores).item() == pytest.approx(10.5, abs=1e-3)
 
 
+def test_the_window_never_moves_back_or_too_fast():
+    centre = torch.tensor([100, 100, 100, 100])
+    assert advance(centre, torch.tensor([40.0, 100.4, 102.0, 170.0])).tolist() == [100, 100, 102, 100 + FASTEST]
+
+    torch.manual_seed(0)
+    model = MODELS["comparing"](hidden=16)
+    live, reference = torch.rand(2, 60, 2, NOTES), torch.rand(2, 400, 2, NOTES)
+    moves = model.follow(live, reference, torch.tensor([100.0, 200.0]), refind=False)[2].diff(dim=1)
+    assert moves.min() >= 0 and moves.max() <= FASTEST
+
+
+def test_the_best_place_is_where_the_same_sound_was_played_at_another_tempo():
+    sound = torch.nn.functional.normalize(torch.randn(1, 2000, 32, generator=torch.Generator().manual_seed(2)), dim=-1)
+    ago = torch.arange(0, 160, 4)
+    heard = sound[:, 900 - (ago * 1.6).round().long()]
+    place, alike = best_place(heard, sound, torch.tensor([600]))
+    assert place.item() == 900 and alike.item() == pytest.approx(1, abs=0.01)
+    assert best_place(heard, sound, torch.tensor([1500]))[1].item() < 0.5
+
+
+def test_a_lost_tracker_jumps_to_the_right_place():
+    """The reference is played from a place 15 s ahead of where the tracker is told to begin."""
+    torch.manual_seed(0)
+    model = MODELS["comparing"](hidden=16)
+    # An untrained network makes everything alike, so use the sound itself as fingerprint.
+    model.encode = lambda sound: torch.nn.functional.normalize(sound[:, :, 0, :32] - 0.5, dim=-1)
+    reference = torch.rand(1, 1500, 2, NOTES)
+    live = reference[:, 600:900]
+    truth = 600 + torch.arange(300)
+    lost, found = (model.follow(live, reference, torch.tensor([300.0]), refind=refind)[2][0] for refind in (False, True))
+    jumps = found.diff()
+    assert (lost.diff() <= FASTEST).all()
+    first = int((jumps > FASTEST).nonzero()[0])
+    assert abs(found[first + 1] - truth[first + 1]) <= 2
+
+
+def test_training_windows_move_like_real_ones_and_stay_near():
+    position = torch.arange(400.0).repeat(8, 1) + 100
+    nothing = torch.zeros(8, 400)
+    made = Batch(nothing, nothing, position, nothing, nothing.bool())
+    centres = wrong_centres(made, np.random.default_rng(0))
+    assert centres.diff(dim=1).min() >= 0 and centres.diff(dim=1).max() <= FASTEST
+    assert (centres - position).abs().max() <= 3 * RATE + FASTEST
+
+
 @pytest.mark.parametrize("name", MODELS)
 def test_following_and_training_see_the_same_and_only_the_past(name):
     torch.manual_seed(0)
     model = MODELS[name](hidden=16)
     live, reference = torch.rand(2, 40, 2, NOTES), torch.rand(2, 400, 2, NOTES)
     start = torch.tensor([100.0, 200.0])
-    positions, speeds, centres = model.follow(live, reference, start)
+    positions, speeds, centres = model.follow(live, reference, start, refind=False)
     nothing = torch.zeros(2, 40)
     scores, log_speed = model(Batch(live, reference, nothing, nothing, nothing.bool()), centres)
     assert torch.allclose(centres + offsets(scores), positions, atol=1e-2)

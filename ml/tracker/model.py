@@ -1,9 +1,51 @@
 """The two trackers that are compared. Both see one live step and one reference window at a time."""
 
+import math
+
 import torch
 from torch import nn
 
 from tracker.data import HALF, NOTES, RATE, WINDOW, Batch
+
+
+FASTEST = 3
+"""The window moves at most this many reference steps per live step."""
+
+
+def advance(centre: torch.Tensor, wanted: torch.Tensor) -> torch.Tensor:
+    """The next centre of the window: as close to [wanted] as it may go, and never backwards.
+
+    Without this rule a tracker in doubt can walk back through the piece until the right place is
+    out of sight. Estimates may still lie anywhere in the window, also before its centre."""
+    return centre + (wanted.round().long() - centre).clamp(0, FASTEST)
+
+
+SEARCH_STEP = 4
+LISTEN_BACK = 8 * RATE
+"""Finding the place again compares this much of the latest live sound..."""
+SEARCH_BACK, SEARCH_AHEAD = 10 * RATE, 30 * RATE
+"""...with all places from this far before the window's centre to this far after it..."""
+CLEARLY_BETTER = 0.25
+"""...and only jumps if one of them is this much more alike than where the tracker has been.
+With 0.15 it sometimes jumped to another passage that sounds the same."""
+
+
+def best_place(heard: torch.Tensor, reference: torch.Tensor, centres: torch.Tensor):
+    """Where in the reference the latest live sound fits best, if played there at some steady tempo.
+
+    heard: batch x moments x size, the live fingerprints of now, 0.2 s ago, 0.4 s ago and so on.
+    Returns the places, and how much they are alike."""
+    alike = heard @ reference.transpose(1, 2)
+    ago = torch.arange(heard.shape[1]) * SEARCH_STEP
+    tempos = torch.logspace(math.log2(0.6), math.log2(1.6), 7, base=2)
+    ends = centres[:, None] + torch.arange(-SEARCH_BACK, SEARCH_AHEAD + 1, 2)
+    places = ends[..., None, None] - (ago * tempos[:, None]).round().long()
+    inside = (places >= 0) & (places < reference.shape[1])
+    batch = torch.arange(len(heard))[:, None, None, None]
+    moments = torch.arange(heard.shape[1])
+    found = alike[batch, moments, places.clamp(0, reference.shape[1] - 1)] * inside
+    best = found.mean(dim=-1).amax(dim=-1).max(dim=1)
+    return ends[torch.arange(len(heard)), best.indices], best.values
 
 
 class Tracker(nn.Module):
@@ -29,6 +71,10 @@ class Tracker(nn.Module):
     def scores(self, seen: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
         return self.place(memory)
 
+    def fingerprints(self, prepared):
+        """What finding the place again compares: live and reference, or None if this tracker cannot do it."""
+        return None
+
     def run(self, prepared, steps: slice, centres: torch.Tensor, moved: torch.Tensor, state=None):
         seen = self.look(prepared, steps, centres)
         # Moving along at normal speed is one step.
@@ -42,14 +88,19 @@ class Tracker(nn.Module):
         return scores, log_speed
 
     @torch.no_grad()
-    def follow(self, live: torch.Tensor, reference: torch.Tensor, start: torch.Tensor):
+    def follow(self, live: torch.Tensor, reference: torch.Tensor, start: torch.Tensor, refind: bool = True):
         """Follows as in a concert: each window is placed by the tracker's own previous estimate.
+        With [refind], it jumps when the sound of the last seconds clearly fits better somewhere nearby.
 
         Returns the positions, the speeds, and the centres of the windows."""
         prepared = self.prepare(live, reference)
         centre = start.round().long()
         moved = torch.ones(len(centre))
         state = None
+        prints = self.fingerprints(prepared) if refind else None
+        # How much each recent live moment was like the place where the tracker thought it was.
+        fitted = torch.zeros(len(centre), LISTEN_BACK)
+        everyone = torch.arange(len(centre))
         positions, speeds, centres = [], [], []
         for step in range(live.shape[1]):
             scores, log_speed, state = self.run(prepared, slice(step, step + 1), centre[:, None], moved[:, None], state)
@@ -58,9 +109,25 @@ class Tracker(nn.Module):
             positions.append(position)
             speeds.append(speed)
             centres.append(centre)
-            following = (position + speed).round().long().clamp(0, reference.shape[1] - 1)
+            following = advance(centre, position + speed).clamp(max=reference.shape[1] - 1)
             moved = (following - centre).float()
             centre = following
+            if prints is None:
+                continue
+            heard, known = prints
+            there = known[everyone, position.round().long().clamp(0, reference.shape[1] - 1)]
+            fitted = torch.cat([fitted[:, 1:], (heard[:, step] * there).sum(dim=-1, keepdim=True)], dim=1)
+            if step >= LISTEN_BACK and step % (RATE // 2) == 0:
+                recent = torch.arange(0, LISTEN_BACK, SEARCH_STEP)
+                place, alike = best_place(heard[:, step - recent], known, centre)
+                own = fitted[:, LISTEN_BACK - 1 - recent].mean(dim=1)
+                jump = (alike - own > CLEARLY_BETTER) & ((place - position).abs() > RATE)
+                if jump.any():
+                    centre = torch.where(jump, place, centre)
+                    moved = torch.where(jump, 1.0, moved)
+                    # A fresh start: the memory belongs to the wrong place, and the new one gets a fair chance.
+                    state = tuple(memory * ~jump[:, None] for memory in state)
+                    fitted = torch.where(jump[:, None], alike[:, None], fitted)
         return torch.stack(positions, 1), torch.stack(speeds, 1), torch.stack(centres, 1)
 
 
@@ -115,6 +182,9 @@ class Comparing(Tracker):
 
     def prepare(self, live, reference):
         return self.encode(live), self.encode(reference)
+
+    def fingerprints(self, prepared):
+        return prepared
 
     def look(self, prepared, steps, centres):
         live, reference = prepared
