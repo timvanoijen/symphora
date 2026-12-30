@@ -50,7 +50,7 @@ data class Piece(
     val name: String,
     val marks: List<Mark> = emptyList(),
     val tracks: List<Track> = emptyList(),
-    /** Id of the track that the others are aligned to. A reminder for the annotator; nothing depends on it. */
+    /** Id of the track that all others are aligned to. There is always one, unless there are no tracks. */
     val reference: String? = null,
 ) {
     init {
@@ -76,16 +76,17 @@ data class Piece(
         return TimeMap(marks.mapNotNull { mark -> a[mark.id]?.let { x -> b[mark.id]?.let { y -> x to y } } })
     }
 
-    /** All marks as seen in [trackId]. Unplaced ones are estimated from [preferred], or another track that has them. */
-    fun shownMarks(trackId: String, preferred: String? = null): List<ShownMark> {
+    /** All marks as seen in [trackId]. Unplaced ones are estimated from the reference, or another track that has them. */
+    fun shownMarks(trackId: String): List<ShownMark> {
         val own = track(trackId).times
-        val others = tracks.filter { it.id != trackId }.sortedBy { it.id != preferred }
+        val others = tracks.filter { it.id != trackId }.sortedBy { it.id != reference }
+        val maps = mutableMapOf<String, TimeMap>()
         var previous = Double.NEGATIVE_INFINITY
         return marks.mapIndexedNotNull { index, mark ->
             val placed = own[mark.id]
             val time = placed ?: others.firstOrNull { mark.id in it.times }?.let { other ->
                 val next = marks.drop(index + 1).firstNotNullOfOrNull { own[it.id] } ?: Double.POSITIVE_INFINITY
-                mapBetween(other.id, trackId)(other.times.getValue(mark.id)).coerceAtLeast(previous).coerceAtMost(next)
+                maps.getOrPut(other.id) { mapBetween(other.id, trackId) }(other.times.getValue(mark.id)).coerceAtLeast(previous).coerceAtMost(next)
             }
             time?.let {
                 previous = it
@@ -122,13 +123,14 @@ data class Piece(
     }
 
     /**
-     * Adds a mark at [time] in [trackId]. It is also placed at the corresponding moment in [partner]
-     * when that lies between marks both tracks have; elsewhere the estimate would be too rough.
+     * Adds a mark at [time] in [trackId]. The reference gets it too, at the corresponding moment, when
+     * that lies between marks both tracks have; elsewhere the estimate would be too rough. Other
+     * tracks get it only when somebody places it there.
      * Returns the new piece and the mark's id, or null when the moment is outside start and end or
      * too close to another mark.
      */
-    fun addMark(trackId: String, time: Double, partner: String? = null): Pair<Piece, String>? {
-        val index = shownMarks(trackId, partner).filter { it.time <= time }
+    fun addMark(trackId: String, time: Double): Pair<Piece, String>? {
+        val index = shownMarks(trackId).filter { it.time <= time }
             .maxOfOrNull { shown -> marks.indexOf(shown.mark) + 1 } ?: 0
         if (index == 0 && marks.firstOrNull()?.id == START) return null
         if (index == marks.size && marks.lastOrNull()?.id == END) return null
@@ -136,8 +138,8 @@ data class Piece(
         val extended = copy(marks = marks.take(index) + Mark(id) + marks.drop(index))
         if (time !in extended.room(trackId, id)) return null
         var result = extended.moveMark(trackId, id, time)
-        if (partner != null && isBetweenShared(trackId, partner, time)) {
-            result = result.moveMark(partner, id, mapBetween(trackId, partner)(time))
+        if (reference != null && reference != trackId && isBetweenShared(trackId, reference, time)) {
+            result = result.moveMark(reference, id, mapBetween(trackId, reference)(time))
         }
         return result to id
     }
@@ -204,12 +206,14 @@ data class Piece(
         return if (measures.zipWithNext().all { (a, b) -> a <= b }) copy(marks = changed) else null
     }
 
-    fun addTrack(track: Track): Piece = copy(tracks = tracks + track)
+    /** The first track becomes the reference. */
+    fun addTrack(track: Track): Piece = copy(tracks = tracks + track, reference = reference ?: track.id)
 
-    fun removeTrack(trackId: String): Piece = copy(
-        tracks = tracks.filter { it.id != trackId },
-        reference = reference.takeIf { it != trackId },
-    )
+    /** Without its reference, the piece takes the first track that is left. */
+    fun removeTrack(trackId: String): Piece {
+        val left = tracks.filter { it.id != trackId }
+        return copy(tracks = left, reference = if (reference == trackId) left.firstOrNull()?.id else reference)
+    }
 
     fun setDone(trackId: String, done: Boolean): Piece = withTrack(trackId) { it.copy(done = done) }
 
@@ -221,6 +225,9 @@ data class Piece(
     companion object {
         private val json = Json { prettyPrint = true }
 
-        fun fromJson(text: String): Piece = json.decodeFromString(serializer(), text)
+        fun fromJson(text: String): Piece {
+            val piece = json.decodeFromString(serializer(), text)
+            return piece.copy(reference = piece.reference ?: piece.tracks.firstOrNull()?.id)
+        }
     }
 }

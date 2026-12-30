@@ -19,7 +19,7 @@ fun FrameWindowScope.Menus(state: Annotator, chooseFiles: () -> Unit) = MenuBar 
         Item("Redo   (Ctrl+Y)") { state.redo() }
         Separator()
         Item("Accept dashed mark   (Enter)", enabled = selected) { state.acceptSelected() }
-        Item("Clear selected marks in this track   (Del)", enabled = selected) { state.unplaceSelected() }
+        Item("Clear selected marks in the active track   (Del)", enabled = selected) { state.unplaceSelected() }
         Item("Delete selected marks in all tracks   (Shift+Del)", enabled = selected) { state.removeSelected() }
     }
     Menu("Estimate") {
@@ -33,8 +33,8 @@ fun FrameWindowScope.Menus(state: Annotator, chooseFiles: () -> Unit) = MenuBar 
         Separator()
         val obstacle = state.estimateObstacle
         val ready = obstacle == null && state.busy == null
-        Item("All lower marks, from start to end   (Ctrl+D)", enabled = ready) { state.estimateAll() }
-        Item("Lower marks in the selected part   (D)", enabled = ready && state.loop != null) { state.estimateSegment() }
+        Item("All marks of the active track, from start to end   (Ctrl+D)", enabled = ready) { state.estimateAll() }
+        Item("Its marks in the selected part   (D)", enabled = ready && state.loop != null) { state.estimateSegment() }
         Item("Check next purple mark or orange band   (G)", enabled = state.piece?.tracks.orEmpty().any { it.doubtful.isNotEmpty() || it.unmatched.isNotEmpty() }) { state.checkNext() }
         val hint = obstacle ?: if (state.loop == null) "Drag across a waveform to select a part" else null
         if (hint != null) {
@@ -45,7 +45,7 @@ fun FrameWindowScope.Menus(state: Annotator, chooseFiles: () -> Unit) = MenuBar 
     Menu("Playback") {
         Item("Loop between marks   (L)") { state.loopSegment() }
         Item("Loop around selected mark   (P)", enabled = state.selectedMark != null) { state.loopAroundMark() }
-        CheckboxItem("Upper track left, lower track right", state.splitEars) { state.splitEars = it }
+        CheckboxItem("Reference left, active track right", state.splitEars) { state.splitEars = it }
     }
     Menu("View") {
         Item("Show the whole recording   (F)") { state.fit() }

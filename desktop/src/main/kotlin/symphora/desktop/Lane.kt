@@ -61,7 +61,7 @@ fun Lane(state: Annotator, trackId: String, color: Color, modifier: Modifier = M
             .pointerInput(state) { scrollGestures(state) },
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            for (part in state.unmatchedOnAxis) drawUnmatched(state.xOf(part.start), state.xOf(part.endInclusive))
+            for (part in state.unmatchedIn(trackId)) drawUnmatched(state.xOf(part.start), state.xOf(part.endInclusive))
             state.clips[trackId]?.let { drawWave(it, color) { x -> state.toTrack(trackId, state.viewStart + x / state.pixelsPerSecond) } }
             drawMarks(state, trackId, measurer)
         }
@@ -157,7 +157,7 @@ private suspend fun PointerInputScope.laneGestures(state: Annotator, track: () -
         val down = awaitFirstDown()
         val trackId = track()
         focus.clearFocus()
-        state.active = trackId
+        state.activate(trackId)
         fun timeAt(x: Float) = state.viewStart + x / state.pixelsPerSecond
 
         val downX = down.position.x
@@ -231,7 +231,7 @@ private suspend fun PointerInputScope.scrollGestures(state: Annotator) = awaitPo
     }
 }
 
-/** The whole upper track, with the visible part outlined. Click or drag to go somewhere. */
+/** The whole reference, with the visible part outlined. Click or drag to go somewhere. */
 @Composable
 fun Overview(state: Annotator, modifier: Modifier = Modifier) {
     Canvas(
@@ -251,11 +251,11 @@ fun Overview(state: Annotator, modifier: Modifier = Modifier) {
     ) {
         val start = state.extent.start
         val scale = size.width / (state.extent.endInclusive - start)
-        for (part in state.unmatchedOnAxis) {
+        for (part in state.active?.let { state.unmatchedIn(it) }.orEmpty()) {
             drawUnmatched(((part.start - start) * scale).toFloat(), ((part.endInclusive - start) * scale).toFloat())
         }
-        state.upper?.let { state.clips[it] }?.let { clip ->
-            drawWave(clip, Colors.upper.copy(alpha = 0.5f)) { x -> start + x / scale }
+        state.reference?.let { state.clips[it] }?.let { clip ->
+            drawWave(clip, Colors.referenceWave.copy(alpha = 0.5f)) { x -> start + x / scale }
         }
         val left = ((state.viewStart - start) * scale).toFloat()
         val width = (state.visibleSeconds * scale).toFloat()
@@ -265,7 +265,7 @@ fun Overview(state: Annotator, modifier: Modifier = Modifier) {
     }
 }
 
-/** Seconds of the upper track. */
+/** Seconds of the reference. */
 @Composable
 fun Ruler(state: Annotator, modifier: Modifier = Modifier) {
     val measurer = rememberTextMeasurer()

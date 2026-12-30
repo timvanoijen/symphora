@@ -13,6 +13,9 @@ class PieceTest {
         .placeBoundary("a", START, 1.0)!!.placeBoundary("a", END, 11.0)!!
         .placeBoundary("b", START, 2.0)!!.placeBoundary("b", END, 22.0)!!
 
+    /** Adds a mark in b that the reference a hears at [time]. */
+    private fun Piece.addToBoth(time: Double) = addMark("b", mapBetween("a", "b")(time))
+
     @Test
     fun `time map is linear between points and runs at equal speed outside`() {
         val map = bounded.mapBetween("a", "b")
@@ -25,7 +28,7 @@ class PieceTest {
 
     @Test
     fun `adding a mark places it in both tracks without changing the alignment`() {
-        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val (piece, id) = bounded.addToBoth(6.0)!!
         assertEquals(listOf(START, id, END), piece.marks.map { it.id })
         assertEquals(12.0, piece.track("b").times.getValue(id), 1e-9)
         val adjusted = piece.moveMark("b", id, 10.0)
@@ -33,10 +36,10 @@ class PieceTest {
     }
 
     @Test
-    fun `a new mark is only suggested in a partner without shared marks around it`() {
-        val (piece, id) = empty.addMark("a", 6.0, "b")!!
-        assertTrue(id !in piece.track("b").times)
-        assertEquals(false, piece.shownMarks("b").single().placed)
+    fun `a new mark is only suggested in the reference without shared marks around it`() {
+        val (piece, id) = empty.addToBoth(6.0)!!
+        assertTrue(id !in piece.track("a").times)
+        assertEquals(false, piece.shownMarks("a").single().placed)
     }
 
     @Test
@@ -56,7 +59,7 @@ class PieceTest {
 
     @Test
     fun `a moved mark stops at its neighbours`() {
-        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val (piece, id) = bounded.addToBoth(6.0)!!
         assertEquals(11.0 - MIN_GAP, piece.moveMark("a", id, 99.0).track("a").times.getValue(id), 1e-9)
         assertEquals(1.0 + MIN_GAP, piece.moveMark("a", id, -5.0).track("a").times.getValue(id), 1e-9)
     }
@@ -72,7 +75,7 @@ class PieceTest {
 
     @Test
     fun `measures never go backwards but may stand still`() {
-        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val (piece, id) = bounded.addToBoth(6.0)!!
         val numbered = piece.setMeasure(START, 1.0)!!.setMeasure(id, 4.0)!!
         assertNull(numbered.setMeasure(END, 3.0))
         assertNotNull(numbered.setMeasure(END, 4.0))
@@ -80,7 +83,7 @@ class PieceTest {
 
     @Test
     fun `unplacing keeps a mark for the tracks that still have it`() {
-        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val (piece, id) = bounded.addToBoth(6.0)!!
         val redo = piece.moveMark("b", id, 9.0).unplace("b", setOf(id))
         assertEquals(6.0, redo.track("a").times[id])
         val shown = redo.shownMarks("b").single { it.mark.id == id }
@@ -91,9 +94,9 @@ class PieceTest {
 
     @Test
     fun `placing several marks keeps the others and the order`() {
-        val (one, first) = bounded.addMark("a", 4.0, "b")!!
-        val (two, second) = one.addMark("a", 6.0, "b")!!
-        val (three, third) = two.addMark("a", 8.0, "b")!!
+        val (one, first) = bounded.addToBoth(4.0)!!
+        val (two, second) = one.addToBoth(6.0)!!
+        val (three, third) = two.addToBoth(8.0)!!
         val placed = three.placeMarks("b", mapOf(first to 15.0, second to 15.5))
         assertEquals(15.0, placed.track("b").times[first])
         assertEquals(15.5, placed.track("b").times[second])
@@ -105,9 +108,9 @@ class PieceTest {
 
     @Test
     fun `doubt disappears when a mark is moved, trusted or taken out`() {
-        val (one, first) = bounded.addMark("a", 4.0, "b")!!
-        val (two, second) = one.addMark("a", 6.0, "b")!!
-        val (three, third) = two.addMark("a", 8.0, "b")!!
+        val (one, first) = bounded.addToBoth(4.0)!!
+        val (two, second) = one.addToBoth(6.0)!!
+        val (three, third) = two.addToBoth(8.0)!!
         val ids = setOf(first, second, third)
         val doubtful = three.placeMarks("b", ids.associateWith { three.track("b").times.getValue(it) + 0.1 }, ids)
         assertEquals(ids, Piece.fromJson(doubtful.toJson()).track("b").doubtful)
@@ -118,7 +121,7 @@ class PieceTest {
 
     @Test
     fun `replacing marks keeps start and end and allows tracks to miss some`() {
-        val old = bounded.addMark("a", 6.0, "b")!!.first.addTrack(Track("c", "C", "c.wav"))
+        val old = bounded.addToBoth(6.0)!!.first.addTrack(Track("c", "C", "c.wav"))
         val part = Part(8.0, 12.0)
         val piece = old.replaceMarks(2, mapOf("a" to listOf(3.0, 5.0), "b" to listOf(6.5, null)), mapOf("b" to listOf(part)))
         assertEquals(listOf(START, "m1", "m2", END), piece.marks.map { it.id })
@@ -130,6 +133,23 @@ class PieceTest {
     }
 
     @Test
+    fun `there is always a reference`() {
+        assertEquals("a", empty.reference)
+        assertEquals("b", empty.removeTrack("a").reference)
+        assertEquals("a", empty.removeTrack("b").reference)
+        assertNull(empty.removeTrack("a").removeTrack("b").reference)
+        val old = empty.toJson().replace(Regex(",\\s*\"reference\": \"a\""), "")
+        assertTrue("reference" !in old)
+        assertEquals("a", Piece.fromJson(old).reference)
+    }
+
+    @Test
+    fun `a mark in the reference is not placed in other tracks`() {
+        val (piece, id) = bounded.addMark("a", 6.0)!!
+        assertTrue(id !in piece.track("b").times)
+    }
+
+    @Test
     fun `removing a mark removes its times`() {
         val piece = bounded.removeMark(END)
         assertTrue(piece.tracks.none { END in it.times })
@@ -137,7 +157,7 @@ class PieceTest {
 
     @Test
     fun `survives saving and loading and rejects damaged order`() {
-        val (piece, id) = bounded.addMark("a", 6.0, "b")!!
+        val (piece, id) = bounded.addToBoth(6.0)!!
         val json = piece.setMeasure(id, 42.5)!!.toJson()
         assertEquals(piece.setMeasure(id, 42.5), Piece.fromJson(json))
         assertFailsWith<IllegalArgumentException> { Piece.fromJson(json.replace("11.0", "0.1")) }

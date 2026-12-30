@@ -30,7 +30,11 @@ import symphora.desktop.audio.convertToWav
 import symphora.desktop.audio.loadMono
 import symphora.desktop.audio.placeMarks
 
-enum class Hear { UPPER, BOTH, LOWER }
+/** Which tracks are heard: the reference, the active track, or both together. */
+enum class Hear { REFERENCE, BOTH, ACTIVE }
+
+/** So many tracks are shown at first; more can be made visible by hand. */
+private const val LANES_AT_FIRST = 5
 
 /** A mark in one track, being moved to [time] (in that track) but not yet saved. */
 data class Drag(val trackId: String, val markId: String, val time: Double)
@@ -38,8 +42,9 @@ data class Drag(val trackId: String, val markId: String, val time: Double)
 /**
  * Everything the annotation screen shows and does.
  *
- * There is one time axis: that of the [upper] track. The [lower] track is stretched onto it, so
- * the playhead, the loop and the view are all in seconds of the upper track.
+ * There is one time axis: that of the [reference] track, which is always shown. The other visible
+ * tracks are stretched onto it, so the playhead, the loop and the view are all in seconds of the
+ * reference. Marks are placed and changed in one track at a time, the [active] one.
  */
 class Annotator(private val files: PieceFiles, private val scope: CoroutineScope) {
     var pieces by mutableStateOf(files.list())
@@ -48,13 +53,21 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         private set
     var piece by mutableStateOf<Piece?>(null)
         private set
-    var upper by mutableStateOf<String?>(null)
-        private set
-    var lower by mutableStateOf<String?>(null)
-        private set
+    val reference: String? get() = piece?.reference
 
-    /** The track that new marks go to. */
+    /** Tracks to show below the reference. May hold tracks that were removed, for when they come back. */
+    private var visible by mutableStateOf(emptySet<String>())
+
+    /** The tracks on screen, from top to bottom: first the reference. */
+    val lanes: List<String> by derivedStateOf {
+        val current = piece
+        val ids = current?.tracks.orEmpty().map { it.id }
+        ids.filter { it == current?.reference } + ids.filter { it != current?.reference && it in visible }
+    }
+
+    /** The only track in which marks are placed, moved and cleared. Always one of [lanes]. */
     var active by mutableStateOf<String?>(null)
+        private set
     var selectedMarks by mutableStateOf(emptySet<String>())
         private set
     private var lastSelected: String? = null
@@ -100,8 +113,11 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
     private var redo = listOf<Piece>()
     private val player = Player()
 
-    /** The alignment for the playback thread, which must not touch the cached [lowerMap] of the UI thread. */
-    @Volatile private var audibleMap = TimeMap(emptyList())
+    /** The alignment for the playback thread, which must not touch the cached [stretches] of the UI thread. */
+    @Volatile private var audibleMaps = emptyMap<String, TimeMap>()
+
+    /** The tracks whose audio was asked for, so that it is not read twice. */
+    private val requested = mutableSetOf<String>()
 
     /** The piece as it looks during a drag. */
     val preview: Piece? by derivedStateOf {
@@ -109,33 +125,38 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         if (moving == null) piece else piece?.moveMark(moving.trackId, moving.markId, moving.time)
     }
 
+    private class Stretch(val toTrack: TimeMap) {
+        val toAxis = toTrack.inverse()
+    }
+
     /**
-     * Upper time to lower time, as drawn. While a mark of the lower track is dragged, its waveform
-     * stays where it is, so that the mark can be put on a visible spot; it is stretched on release.
+     * How the lanes below the reference are drawn. While a mark in one of them is dragged, its
+     * waveform stays where it is, so that the mark can be put on a visible spot; it is stretched
+     * on release.
      */
-    val lowerMap: TimeMap by derivedStateOf {
-        val source = if (drag?.trackId == lower) piece else preview
-        val a = upper
-        val b = lower
-        if (source == null || a == null || b == null) TimeMap(emptyList()) else source.mapBetween(a, b)
+    private val stretches: Map<String, Stretch> by derivedStateOf {
+        lanes.drop(1).associateWith { id ->
+            val source = if (drag?.trackId == id) piece else preview
+            Stretch(source!!.mapBetween(source.reference!!, id))
+        }
+    }
+
+    private val marksInLanes: Map<String, List<ShownMark>> by derivedStateOf {
+        lanes.associateWith { preview!!.shownMarks(it) }
     }
 
     /** First and last moment of the time axis. */
     val extent: ClosedRange<Double> by derivedStateOf {
-        val inverse = lowerMap.inverse()
-        val lowerClip = lower?.let { clips[it] }
-        val start = if (lowerClip == null) 0.0 else minOf(0.0, inverse(0.0))
-        val end = maxOf(upper?.let { clips[it] }?.duration ?: 0.0, lowerClip?.let { inverse(it.duration) } ?: 0.0)
-        start..maxOf(end, start + 1.0)
+        val loaded = lanes.mapNotNull { id -> clips[id]?.let { toAxis(id, 0.0) to toAxis(id, it.duration) } }
+        val start = minOf(0.0, loaded.minOfOrNull { it.first } ?: 0.0)
+        start..maxOf(start + 1.0, loaded.maxOfOrNull { it.second } ?: 0.0)
     }
 
-    fun toTrack(trackId: String, time: Double): Double = if (trackId == lower) lowerMap(time) else time
+    fun toTrack(trackId: String, time: Double): Double = stretches[trackId]?.toTrack?.invoke(time) ?: time
 
-    fun toAxis(trackId: String, time: Double): Double = if (trackId == lower) lowerMap.inverse()(time) else time
+    fun toAxis(trackId: String, time: Double): Double = stretches[trackId]?.toAxis?.invoke(time) ?: time
 
-    fun shownMarks(trackId: String): List<ShownMark> = preview?.shownMarks(trackId, partner(trackId)).orEmpty()
-
-    private fun partner(trackId: String) = if (trackId == upper) lower else upper
+    fun shownMarks(trackId: String): List<ShownMark> = marksInLanes[trackId].orEmpty()
 
     // Pieces and tracks
 
@@ -158,56 +179,70 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         attempt("Could not open $id") {
             val opened = files.load(id)
             stop()
-            upper = null
-            lower = null
             clips.clear()
+            requested.clear()
+            drag = null
+            selectedMark = null
+            loop = null
             pieceId = id
             piece = opened
             undo = emptyList()
             redo = emptyList()
             message = null
-            show(opened.tracks.getOrNull(0)?.id, opened.tracks.getOrNull(1)?.id)
-            seek(0.0)
+            visible = opened.tracks.map { it.id }.filter { it != opened.reference }.take(LANES_AT_FIRST - 1).toSet()
+            active = opened.reference
+            playhead = 0.0
+            fit()
+            loadLanes()
         }
     }
 
-    /** Shows a track in one of the lanes. Choosing the track of the other lane swaps them. */
-    fun showUpper(id: String) = if (id == lower) show(id, upper) else show(id, lower)
-
-    fun showLower(id: String?) = when (id) {
-        lower -> show(upper, null)
-        upper -> if (lower != null) show(lower, id) else Unit
-        else -> show(upper, id)
-    }
-
-    private fun show(newUpper: String?, newLower: String?) {
-        stop()
-        val moment = if (newUpper != null && newUpper == lower) lowerMap(playhead) else playhead
-        val upperChanged = newUpper != upper
-        upper = newUpper
-        lower = newLower
-        active = active.takeIf { it != null && (it == newUpper || it == newLower) } ?: newUpper
-        drag = null
-        selectedMark = null
-        loop = null
-        playhead = moment
-        clips.keys.retainAll(setOfNotNull(newUpper, newLower))
-        for (id in listOfNotNull(newUpper, newLower)) loadClip(id, fitWhenDone = upperChanged || viewWidth <= 0)
-    }
-
-    private fun loadClip(id: String, fitWhenDone: Boolean) {
-        if (id in clips) {
-            if (fitWhenDone) fit()
-            return
+    /** Makes [id] the track to work in, and visible if it was not. */
+    fun activate(id: String) {
+        if (id != reference && id !in visible) {
+            visible = visible + id
+            loadLanes()
         }
+        active = id
+    }
+
+    /** The neighbouring lane becomes the active one. */
+    fun activateNeighbour(step: Int) {
+        lanes.getOrNull(lanes.indexOf(active) + step)?.let { activate(it) }
+    }
+
+    /** Shows or hides a track. The reference is always shown. */
+    fun toggleVisible(id: String) {
+        if (id == reference) return
+        visible = if (id in visible) visible - id else visible + id
+        loadLanes()
+        moveView(viewStart)
+        restartIfPlaying()
+    }
+
+    /** Reads the audio of visible tracks and lets go of the others; also keeps [active] on screen. */
+    private fun loadLanes() {
+        val ids = lanes
+        if (active !in ids) {
+            active = ids.firstOrNull()
+            selectedMark = null
+        }
+        clips.keys.retainAll(ids.toSet())
+        requested.retainAll(ids.toSet())
+        for (id in ids) if (requested.add(id)) loadClip(id)
+    }
+
+    private fun loadClip(id: String) {
         val track = piece?.track(id) ?: return
         val openPiece = pieceId
         scope.launch {
             try {
                 val clip = withContext(Dispatchers.IO) { Clip(loadMono(files.audio(track.audio))) }
-                if (pieceId == openPiece && (id == upper || id == lower)) {
+                if (pieceId == openPiece && id in lanes) {
+                    val showedAll = showsAll()
                     clips[id] = clip
-                    if (fitWhenDone) fit()
+                    if (showedAll) fit()
+                    restartIfPlaying()
                 }
             } catch (e: Exception) {
                 message = "Could not read ${track.audio}: ${e.message}"
@@ -231,8 +266,8 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
                         val taken = piece!!.tracks.map { it.id }
                         val (trackId, path) = files.newTrack(id, source.nameWithoutExtension, taken)
                         withContext(Dispatchers.IO) { convertToWav(source, files.audio(path)) }
+                        if (lanes.size < LANES_AT_FIRST) visible = visible + trackId
                         change(piece!!.addTrack(Track(trackId, source.nameWithoutExtension, path)))
-                        if (upper == null) show(trackId, null) else if (lower == null) show(upper, trackId)
                     } catch (e: Exception) {
                         problems += "${source.name}: ${e.message ?: e.javaClass.simpleName}"
                     }
@@ -251,9 +286,9 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         if (message == null) message = "Removed the track and its marks. Ctrl+Z brings it back; the audio file was not deleted."
     }
 
-    /** Makes a track the reference of the piece, or stops it being so. */
-    fun toggleReference(id: String) {
-        piece?.let { change(it.copy(reference = if (it.reference == id) null else id)) }
+    /** Makes a track the reference. Its time becomes the time axis; no marks change. */
+    fun makeReference(id: String) {
+        piece?.let { change(it.copy(reference = id)) }
     }
 
     fun toggleDone(id: String) {
@@ -287,20 +322,29 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
 
     private fun replace(new: Piece) {
         message = null
-        // Leave a disappearing track while its alignment is still known.
-        val ids = new.tracks.map { it.id }
-        if (listOfNotNull(upper, lower).any { it !in ids }) {
-            val left = listOfNotNull(upper, lower).filter { it in ids }
-            show(left.firstOrNull() ?: ids.firstOrNull(), left.getOrNull(1))
+        val old = piece!!
+        val from = old.reference
+        val to = new.reference
+        if (from != to) {
+            // The time axis changes: stay at the same moment in the music.
+            stop()
+            drag = null
+            loop = null
+            if (from != null && to != null) {
+                if (new.tracks.any { it.id == from }) visible = visible + from
+                if (old.tracks.any { it.id == to }) playhead = old.mapBetween(from, to)(playhead)
+            }
         }
         piece = new
-        updateAudibleMap()
+        loadLanes()
+        updateAudibleMaps()
+        if (from != to) fit()
         selectedMarks = selectedMarks.filter { id -> new.marks.any { it.id == id } }.toSet()
         attempt("NOT SAVED") { files.save(pieceId!!, new) }
     }
 
     fun addMark(trackId: String, axisTime: Double) {
-        val added = piece?.addMark(trackId, toTrack(trackId, axisTime), partner(trackId))
+        val added = piece?.addMark(trackId, toTrack(trackId, axisTime))
         if (added == null) {
             message = "No mark can be added here: it must be between start and end, and not on another mark"
             return
@@ -346,8 +390,7 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         val id = active ?: return
         val current = piece ?: return
         if (selectedMarks.isEmpty()) {
-            val (trackId, part) = partHere() ?: return
-            change(current.settle(trackId, part))
+            partHere()?.let { change(current.settle(id, it)) }
             return
         }
         if (selectedMarks.any { it in current.track(id).doubtful }) {
@@ -369,7 +412,7 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         selectedMark = markId
     }
 
-    /** Restretching the lower track moves its sound along the axis; keeps a paused playhead on the same sound. */
+    /** Restretching a track moves its sound along the axis; keeps a paused playhead on the same sound. */
     private fun keepPlayheadIn(trackId: String, time: Double, action: () -> Unit) {
         action()
         if (!isPlaying) playhead = toAxis(trackId, time)
@@ -440,21 +483,21 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
 
     // Estimating marks
 
-    /** Why the lower marks cannot be estimated now, or null when they can. */
+    /** Why the active track's marks cannot be estimated now, or null when they can. */
     val estimateObstacle: String? by derivedStateOf {
-        val a = piece?.tracks?.firstOrNull { it.id == upper }
-        val b = piece?.tracks?.firstOrNull { it.id == lower }
+        val a = piece?.tracks?.firstOrNull { it.id == reference }
+        val b = piece?.tracks?.firstOrNull { it.id == active }
         when {
-            a == null || b == null -> "Show two tracks first"
-            listOf(a, b).any { START !in it.times || END !in it.times } -> "Place start and end in both tracks first"
+            a == null || b == null || a.id == b.id -> "Choose another track than the reference to work in first"
+            listOf(a, b).any { START !in it.times || END !in it.times } -> "Place start and end in the reference and in this track first"
             a.id !in clips || b.id !in clips -> "The recordings are still loading"
             else -> null
         }
     }
 
-    /** Places the lower marks between start and end where the sound matches the upper marks. */
+    /** Places the active track's marks between start and end where the sound matches the reference. */
     fun estimateAll() {
-        val times = upper?.let { piece?.track(it)?.times } ?: return
+        val times = reference?.let { piece?.track(it)?.times } ?: return
         estimate((times[START] ?: 0.0)..(times[END] ?: 0.0), askOthers = true)
     }
 
@@ -472,8 +515,8 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
             return
         }
         val before = piece ?: return
-        val a = before.track(upper ?: return)
-        val b = before.track(lower ?: return)
+        val a = before.track(reference ?: return)
+        val b = before.track(active ?: return)
         // The nearest marks around the region that both tracks have are taken as correct.
         val shared = before.marks.map { it.id }.filter { it in a.times && it in b.times }
         val left = shared.lastOrNull { a.times.getValue(it) <= region.start + 1e-6 } ?: START
@@ -482,7 +525,7 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         val to = a.times.getValue(right)
         val wanted = a.times.filterValues { it > from && it < to && it in region }
         if (wanted.isEmpty()) {
-            message = "The upper track has no marks inside this part"
+            message = "The reference has no marks inside this part"
             return
         }
         val clipA = clips.getValue(a.id)
@@ -508,11 +551,8 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
                     message = "The marks changed during the estimate, so it was not used. Try again."
                 } else {
                     change(before.placeMarks(b.id, times, doubtful))
-                    if (lower == b.id) {
-                        active = b.id
-                        selectedMark = null
-                    }
-                    if (message == null) message = "Estimated ${wanted.size} marks in the lower track. " +
+                    if (active == b.id) selectedMark = null
+                    if (message == null) message = "Estimated ${wanted.size} marks in ${b.name}. " +
                         (if (doubtful.isEmpty()) "None is in doubt. " else "${doubtful.size} are in doubt (purple): press G to hear them one by one. ") +
                         "Ctrl+Z brings the old marks back."
                 }
@@ -529,10 +569,10 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
     /** Why marks cannot be placed automatically now, or null when they can. */
     val placementObstacle: String? by derivedStateOf {
         val tracks = piece?.tracks.orEmpty()
-        val reference = tracks.firstOrNull { it.id == piece?.reference }
+        val reference = tracks.firstOrNull { it.id == reference }
         fun ready(track: Track) = START in track.times && END in track.times
         when {
-            reference == null -> "Flag one track as the reference first"
+            reference == null -> "Add recordings first"
             !ready(reference) -> "Place start and end in the reference first"
             tracks.none { it.id != reference.id && ready(it) } -> "Place start and end in another track first"
             tracks.any { it.done } -> "Switch off Done for ${tracks.first { it.done }.name} first: its marks would be replaced"
@@ -569,10 +609,9 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
                 val unmatched = others.map { it.id }.zip(placement.gaps).toMap()
                     .mapValues { (_, gaps) -> gaps.map { Part(it.start, it.endInclusive) } }
                 change(before.replaceMarks(placement.times.size, times, unmatched))
-                if (upper != reference.id) showUpper(reference.id)
                 if (message == null) {
                     message = "Placed ${placement.times.size} marks. Parts that could not be matched have an orange band: " +
-                        "show each track as lower and press G to go through them. Ctrl+Z brings the old marks back."
+                        "press G to go through them, track by track. Ctrl+Z brings the old marks back."
                 }
             } catch (e: Exception) {
                 message = "Could not place marks: ${e.message}"
@@ -584,38 +623,40 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         }
     }
 
-    /** The unmatched parts of the tracks on screen, on the time axis. */
-    val unmatchedOnAxis: List<ClosedRange<Double>> by derivedStateOf {
-        listOfNotNull(upper, lower).flatMap { id ->
-            piece?.tracks?.firstOrNull { it.id == id }?.unmatched.orEmpty().map { toAxis(id, it.from)..toAxis(id, it.to) }
-        }
+    /** The unmatched parts to show in a lane, on the time axis. The reference shows those of the active track. */
+    fun unmatchedIn(trackId: String): List<ClosedRange<Double>> {
+        val id = if (trackId == reference) active ?: trackId else trackId
+        return piece?.tracks?.firstOrNull { it.id == id }?.unmatched.orEmpty().map { toAxis(id, it.from)..toAxis(id, it.to) }
     }
 
-    /** The unmatched part that is being repeated, or else the one at the playhead. */
-    private fun partHere(): Pair<String, Part>? {
-        val parts = listOfNotNull(lower, upper).flatMap { id -> piece!!.track(id).unmatched.map { id to it } }
-        fun axis(part: Pair<String, Part>) = toAxis(part.first, part.second.from)..toAxis(part.first, part.second.to)
+    /** The active track's unmatched part that is being repeated, or else the one at the playhead. */
+    private fun partHere(): Part? {
+        val id = active ?: return null
+        val parts = piece!!.track(id).unmatched
         val region = loop
-        return parts.firstOrNull { region != null && axis(it).start in region && axis(it).endInclusive in region }
-            ?: parts.firstOrNull { playhead in axis(it) }
+        return parts.firstOrNull { region != null && toAxis(id, it.from) in region && toAxis(id, it.to) in region }
+            ?: parts.firstOrNull { playhead in toAxis(id, it.from)..toAxis(id, it.to) }
     }
 
     /** Goes to the next doubtful mark or unmatched part after this one, and repeats the sound around it. */
     fun checkNext() {
         val current = piece ?: return
-        val id = listOfNotNull(active, lower, upper).firstOrNull { current.track(it).run { doubtful.isNotEmpty() || unmatched.isNotEmpty() } }
+        val candidates = listOfNotNull(active) + lanes + current.tracks.map { it.id }
+        val id = candidates.firstOrNull { current.track(it).run { doubtful.isNotEmpty() || unmatched.isNotEmpty() } }
         if (id == null) {
-            message = "Nothing left to check in these tracks"
+            message = "Nothing left to check"
             return
         }
+        val stayed = active == id
+        activate(id)
         val marks = shownMarks(id)
         val stops = marks.filter { it.doubtful }.map { it.time to it.mark.id } + current.track(id).unmatched.map { it.from to null }
-        val reached = marks.firstOrNull { active == id && it.mark.id == selectedMark }?.time
-            ?: partHere()?.takeIf { it.first == id }?.second?.from
-            ?: toTrack(id, playhead)
+        val reached = marks.firstOrNull { stayed && it.mark.id == selectedMark }?.time
+            ?: partHere()?.takeIf { stayed }?.from
+            ?: toTrack(id, playhead).takeIf { stayed }
+            ?: Double.NEGATIVE_INFINITY
         val ordered = stops.sortedBy { it.first }
         val (time, markId) = ordered.firstOrNull { it.first > reached + 1e-6 } ?: ordered.first()
-        active = id
         selectedMark = markId
         val part = current.track(id).unmatched.firstOrNull { markId == null && it.from == time }
         val from = toAxis(id, time) - 1.0
@@ -632,18 +673,14 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
     fun togglePlay() = if (isPlaying) stop() else play()
 
     fun play() {
-        val a = upper ?: return
-        val b = lower
-        val voices = buildList {
-            clips[a]?.let { clip ->
-                add(Voice(clip, { volume(Hear.UPPER, left = true) }, { volume(Hear.UPPER, left = false) }) { it })
-            }
-            if (b != null) clips[b]?.let { clip ->
-                add(Voice(clip, { volume(Hear.LOWER, left = true) }, { volume(Hear.LOWER, left = false) }) { audibleMap(it) })
+        val voices = lanes.mapNotNull { id ->
+            clips[id]?.let { clip ->
+                val timeAt: (Double) -> Double = { audibleMaps[id]?.invoke(it) ?: it }
+                Voice(clip, { volume(id, left = true) }, { volume(id, left = false) }, timeAt)
             }
         }
         if (voices.isEmpty()) return
-        updateAudibleMap()
+        updateAudibleMaps()
         val region = loop
         val start = when {
             region != null && playhead !in region -> region.start
@@ -655,17 +692,22 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
         isPlaying = true
     }
 
-    private fun updateAudibleMap() {
-        val a = upper ?: return
-        val b = lower ?: return
-        audibleMap = piece?.mapBetween(a, b) ?: return
+    private fun updateAudibleMaps() {
+        val current = piece ?: return
+        audibleMaps = lanes.drop(1).associateWith { current.mapBetween(current.reference!!, it) }
     }
 
-    private fun volume(voice: Hear, left: Boolean): Float = when {
-        lower == null -> 1f
-        hear != Hear.BOTH -> if (hear == voice) 1f else 0f
-        splitEars -> if (left == (voice == Hear.UPPER)) 1f else 0f
-        else -> 0.7f
+    /** Runs on the playback thread, so that another choice is heard at once. */
+    private fun volume(trackId: String, left: Boolean): Float {
+        val isReference = trackId == reference
+        val isActive = trackId == active
+        return when {
+            !isReference && !isActive -> 0f
+            isReference && isActive -> 1f
+            hear != Hear.BOTH -> if (isReference == (hear == Hear.REFERENCE)) 1f else 0f
+            splitEars -> if (left == isReference) 1f else 0f
+            else -> 0.7f
+        }
     }
 
     fun stop() {
@@ -724,7 +766,7 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
 
     /** Repeats the part between the marks on either side of the playhead. */
     fun loopSegment() {
-        val id = upper ?: return
+        val id = reference ?: return
         val times = shownMarks(id).map { it.time }
         val from = times.lastOrNull { it <= playhead } ?: extent.start
         val to = times.firstOrNull { it > playhead } ?: extent.endInclusive
@@ -746,12 +788,14 @@ class Annotator(private val files: PieceFiles, private val scope: CoroutineScope
 
     fun resizeView(width: Double) {
         if (width == viewWidth) return
-        val showsAll = viewWidth / pixelsPerSecond >= extent.endInclusive - extent.start
+        val showedAll = showsAll()
         viewWidth = width
-        if (showsAll) fit() else moveView(viewStart)
+        if (showedAll) fit() else moveView(viewStart)
     }
 
     val visibleSeconds: Double get() = viewWidth / pixelsPerSecond
+
+    private fun showsAll() = visibleSeconds >= extent.endInclusive - extent.start - 1e-6
 
     fun fit() {
         pixelsPerSecond = viewWidth / (extent.endInclusive - extent.start)

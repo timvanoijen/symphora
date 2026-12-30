@@ -140,12 +140,13 @@ class AnnotatorTest {
         state.importTracks(listOf(performance("One", firstNotes, 11), performance("Two", secondNotes, 14), File("notes.txt")))
         waitFor("import") { state.busy == null && state.clips.size == 2 }
         assertTrue("notes.txt" in state.message!!)
-        assertEquals("one" to "two", state.upper to state.lower)
+        assertEquals(listOf("one", "two"), state.lanes)
+        assertEquals("one", state.active)
     }
 
     private fun markBoundaries() {
         for ((track, notes) in listOf("one" to firstNotes, "two" to secondNotes)) {
-            state.active = track
+            state.activate(track)
             state.seek(state.toAxis(track, notes.first()))
             state.markStart()
             state.seek(state.toAxis(track, notes.last()))
@@ -164,7 +165,7 @@ class AnnotatorTest {
     }
 
     @Test
-    fun `double-click adds a mark and dragging it aligns the lower track`() {
+    fun `double-click adds a mark and dragging it aligns the track`() {
         openTwoTracks()
         markBoundaries()
         val y = 650.0
@@ -195,7 +196,7 @@ class AnnotatorTest {
     @Test
     fun `dragging a dashed mark places it and dragging elsewhere loops`() {
         openTwoTracks()
-        state.active = "one"
+        state.activate("one")
         state.seek(1.0)
         state.markStart()
         frame()
@@ -213,17 +214,75 @@ class AnnotatorTest {
     }
 
     @Test
-    fun `tracks can be swapped, removed and brought back`() {
+    fun `another track can become the reference, and tracks can be removed and brought back`() {
         openTwoTracks()
         markBoundaries()
-        state.showUpper("two")
-        assertEquals("two" to "one", state.upper to state.lower)
+        val times = state.piece!!.tracks
+        state.seek(firstNotes.last())
+        state.makeReference("two")
+        assertEquals(listOf("two", "one"), state.lanes)
+        assertEquals(secondNotes.last(), state.playhead, 1e-6)
         assertEquals(firstNotes.last(), state.toTrack("one", secondNotes.last()), 1e-6)
+        assertEquals(times, state.piece!!.tracks)
+        frame()
         state.removeTrack("two")
-        assertEquals("one" to null, state.upper to state.lower)
+        assertEquals(listOf("one"), state.lanes)
+        assertEquals("one", state.active)
+        frame()
         state.undo()
-        assertEquals(2, state.piece!!.tracks.size)
-        waitFor("clip") { "one" in state.clips }
+        assertEquals(listOf("two", "one"), state.lanes)
+        waitFor("clip") { state.clips.size == 2 }
+        state.undo()
+        assertEquals("one", state.reference)
+    }
+
+    @Test
+    fun `other tracks can be shown and hidden, and one track is always active`() {
+        openTwoTracks()
+        val more = (3..6).map { n -> performance("Track $n", List(17) { 0.2 * n + it * (0.4 + 0.02 * n) }, 11) }
+        state.importTracks(more)
+        waitFor("import") { state.busy == null && state.clips.size == 5 }
+        assertEquals(listOf("one", "two", "track-3", "track-4", "track-5"), state.lanes)
+        for (id in state.lanes) {
+            state.activate(id)
+            state.seek(state.toAxis(id, 1.0))
+            state.markStart()
+        }
+        shoot("five lanes")
+
+        state.activate("track-6")
+        waitFor("sixth clip") { state.clips.size == 6 }
+        repeat(60) { frame() }
+        shoot("six lanes")
+        state.toggleVisible("track-6")
+        assertEquals("one", state.active)
+        assertFalse("track-6" in state.clips)
+        state.toggleVisible("one")
+        assertTrue("one" in state.lanes)
+
+        state.activateNeighbour(-1)
+        assertEquals("one", state.active)
+        state.activateNeighbour(1)
+        assertEquals("two", state.active)
+        // A click on the second of five lanes, then on the title of the third.
+        for (id in listOf("track-4", "track-5")) state.toggleVisible(id)
+        frame()
+        click(x(5.0), 200.0)
+        assertEquals("one", state.active)
+        val moment = state.playhead
+        click(x(5.0), 547.0)
+        assertEquals("track-3", state.active)
+        assertEquals(moment, state.playhead, 0.02)
+    }
+
+    @Test
+    fun `a mark added in the reference stays there, others get it when it is placed`() {
+        openTwoTracks()
+        markBoundaries()
+        val id = state.addMark("one", 4.0).let { state.selectedMark!! }
+        assertNull(time("two", id))
+        state.addMark("two", 6.0)
+        assertEquals(6.0, time("one", state.selectedMark!!)!!, 1e-6)
     }
 
     @Test
@@ -239,23 +298,14 @@ class AnnotatorTest {
     }
 
     @Test
-    fun `reference and done are shown, saved and undone`() {
+    fun `done is shown, saved and undone`() {
         openTwoTracks()
-        state.toggleReference("one")
         state.toggleDone("one")
         state.toggleDone("two")
         shoot("status")
         val saved = files.load("etude-no-1")
         assertEquals("one", saved.reference)
         assertTrue(saved.tracks.all { it.done })
-        state.toggleReference("two")
-        assertEquals("two", state.piece!!.reference)
-        state.removeTrack("two")
-        assertNull(state.piece!!.reference)
-        state.undo()
-        assertEquals("two", state.piece!!.reference)
-        state.toggleReference("two")
-        assertNull(state.piece!!.reference)
         state.toggleDone("one")
         assertFalse(state.piece!!.track("one").done)
     }
@@ -264,7 +314,7 @@ class AnnotatorTest {
     fun `any mark can be deleted by clicking its label, and several at once`() {
         openTwoTracks()
         markBoundaries()
-        for (time in 2..7) state.addMark("one", time.toDouble())
+        for (time in 2..7) state.addMark("two", time.toDouble())
         frame()
         fun ids() = state.piece!!.marks.map { it.id }
         val labels = 130.0
@@ -296,7 +346,7 @@ class AnnotatorTest {
     fun `a segment of one track can be cleared and placed again`() {
         openTwoTracks()
         markBoundaries()
-        for (time in 2..7) state.addMark("one", time.toDouble())
+        for (time in 2..7) state.addMark("two", time.toDouble())
         frame()
         val before = state.piece!!
         dragMark(x(2.5), x(5.5), 650.0)
@@ -317,18 +367,21 @@ class AnnotatorTest {
     }
 
     @Test
-    fun `lower marks are estimated from the upper ones, for everything or a part`() {
+    fun `marks of the active track are estimated from the reference, for everything or a part`() {
         openTwoTracks()
+        state.estimateAll()
+        assertTrue("another track" in state.message!!)
+        state.activate("two")
         state.estimateAll()
         assertTrue("start and end" in state.message!!)
         markBoundaries()
         val notes = listOf(2, 5, 8, 9, 12, 14)
-        for (note in notes) state.addMark("one", firstNotes[note] + 0.05)
+        for (note in notes) state.addMark("two", firstNotes[note] + 0.05)
         val before = state.piece!!
         fun error(index: Int) = kotlin.math.abs(time("two", "m${index + 1}")!! - secondNotes[notes[index]] - 0.05)
         assertTrue(notes.indices.any { error(it) > 0.3 })
 
-        dragMark(x(firstNotes[7]), x(firstNotes[10]), 300.0)
+        dragMark(x(firstNotes[7]), x(firstNotes[10]), 650.0)
         state.estimateSegment()
         waitFor("estimate") { state.busy == null }
         assertEquals(setOf("m3", "m4"), before.marks.map { it.id }.filter { time("two", it) != before.track("two").times[it] }.toSet())
@@ -354,16 +407,14 @@ class AnnotatorTest {
         val thirdNotes = List(17) { 0.5 + it * 0.6 }
         state.importTracks(listOf(performance("Three", thirdNotes, 12)))
         waitFor("import") { state.busy == null }
-        state.showLower("three")
         waitFor("clip") { "three" in state.clips }
-        state.active = "three"
+        state.activate("three")
         state.seek(state.toAxis("three", thirdNotes.first()))
         state.markStart()
         state.seek(state.toAxis("three", thirdNotes.last()))
         state.markEnd()
-        state.showLower("two")
-        waitFor("clip") { "two" in state.clips }
         for (note in listOf(4, 8, 12)) state.addMark("one", firstNotes[note])
+        state.activate("two")
         state.estimateAll()
         assertTrue("checking: 1" in state.busy!!)
         waitFor("estimate") { state.busy == null }
@@ -372,7 +423,7 @@ class AnnotatorTest {
         val piece = state.piece!!
         files.save("doubts", piece.placeMarks("two", mapOf("m1" to secondNotes[4], "m3" to secondNotes[12]), setOf("m1", "m3")))
         state.openPiece("doubts")
-        waitFor("clips") { state.clips.size == 2 }
+        waitFor("clips") { state.clips.size == 3 }
         shoot("doubt")
         state.checkNext()
         assertEquals("two" to "m1", state.active to state.selectedMark)
@@ -391,9 +442,6 @@ class AnnotatorTest {
         markBoundaries()
         state.addMark("one", 3.3)
         val before = state.piece!!
-        state.placeAutomatically(0.05)
-        assertTrue("reference" in state.message!!)
-        state.toggleReference("one")
         state.placeAutomatically(0.05)
         waitFor("placement") { state.busy == null }
         assertTrue(state.piece!!.marks.size in 3..8, "${state.piece!!.marks}")
