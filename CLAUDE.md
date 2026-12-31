@@ -25,6 +25,7 @@ powershell -ExecutionPolicy Bypass -File setup.ps1       # install uv, Python an
 .venv/Scripts/python -m tracker.train <piece> --name <model> --without <part of a recording id>
 .venv/Scripts/python -m tracker.evaluate <piece> ../data/models/<model>.pt [--without <part of an id>] [--pairs]
 .venv/Scripts/python -m tracker.render <piece> ../data/models/<model>.pt --live <part of an id> --reference <part of an id> --dtw
+.venv/Scripts/python -m tracker.tempo <piece>=<model> ... --test <piece>=<model> --name <tempo model>   # then render with --tempo instead of --dtw
 ```
 
 No linter is configured yet.
@@ -34,7 +35,7 @@ No linter is configured yet.
 A Gradle multi-module monorepo. `desktop` depends on `core`.
 
 - `core`: pure Kotlin. Pieces, tracks and marks, the time map between tracks, and the annotation JSON format.
-- `ml`: Python, not part of the Gradle build. `features` turns audio into spectra without looking ahead, `data` makes training examples from annotated pairs, `model` holds the trackers, `train` and `evaluate` run them. `dtw` is live DTW, `controller` turns estimates into the orchestra's speed, `render` writes the result to a sound file. Models and cached features go to `data/`.
+- `ml`: Python, not part of the Gradle build. `features` turns audio into spectra without looking ahead, `data` makes training examples from annotated pairs, `model` holds the trackers, `train` and `evaluate` run them. `dtw` is live DTW, `tempo` learns the speed on top of it, `controller` turns estimates into the orchestra's speed, `render` writes the result to a sound file. Models and cached features go to `data/`.
 - `desktop`: Compose Multiplatform desktop app, now the annotation tool. `Annotator` holds all state and actions, `AnnotatorScreen` and `Lane` draw it, `Menus` holds the window menu, `audio/` decodes, stretches, plays and aligns.
 
 The app keeps annotations in `annotations/` (to be committed) and recordings in `data/` (ignored by git): originals in `raw/<piece>/`, the WAVs it uses in `converted/<piece>/`. `AnnotatorTest` drives the real screen with mouse events and writes pictures to `desktop/build/screenshots`.

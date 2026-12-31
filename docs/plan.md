@@ -175,6 +175,26 @@ Live DTW hears only the past, like the LSTM, but keeps the cost of the best path
 - `tracker.render` lets the reference play along with a live recording, in a stereo file in `data/rendered/`.
 - **[proposal]** Use fingerprints with live DTW as the tracker, and look for the LSTM's place on top of it: predicting speed and what comes next, which DTW cannot do.
 
+### Learning the tempo (2026-12-31)
+
+Tim was not convinced by the rendered result and suspected that the similarity curve loses the tempo. First the speed given to the controller was replaced by the true one, with the positions still from fingerprints with live DTW. Typical distance between orchestra and soloist, all pairs:
+
+| Speed given to the controller | Nocturne | Fantaisie-Impromptu | Für Elise |
+|---|---|---|---|
+| Always 1.0 | 0.138 s | 0.136 s | 0.152 s |
+| Slope of DTW's positions over 2 s (as rendered before) | 0.106 s | 0.120 s | 0.084 s |
+| True speed over the last second | 0.073 s | 0.082 s | 0.055 s |
+| True speed over the next half second | 0.053 s | 0.056 s | 0.033 s |
+
+- So tempo matters much. On the Chopin pieces the slope was hardly better at predicting the next half second than "always 1.0" (off by 14-15% against 15%).
+- `tracker.tempo` is a small LSTM on top of live DTW. It corrects the position and predicts the speed over the next half second. Its clues: how DTW moved; the similarity curve; struck notes, live and in the reference, including those still to come; and how well the last 1, 2 and 4 s fit the reference at each of 17 speeds.
+- On unknown pieces the speed was off by 11%, 12% and 8% instead of 13%, 14% and 11%.
+- With controller settings that change speed about as much as before, the orchestra was typically 0.10, 0.09 and 0.08 s off instead of 0.12, 0.11 and 0.09 s. Retuning the controller without any learning already gave part of that: 0.11, 0.11 and 0.08 s. These are averages of two training runs, and the settings were chosen on the Chopin pieces.
+- The final program, trained twice on both Chopin pieces, gave 0.070 and 0.079 s on Für Elise against 0.082 s without it. That is a modest gain, and it varies between runs.
+- All clues were about 6% better than DTW's path alone, on every piece. The richer information helps, but less than learning at all.
+- Hearing the present tempo as well as the marks tell it would gain far more than was won so far. The marks are straight lines between placed moments, so they say little about tempo within a beat.
+- **[proposal]** Next: train the fingerprints and the tempo together, on more pieces.
+
 ## Annotation tool (first version, 2026-12-29)
 
 Requirements from Tim: load several tracks of one piece easily, mark start and end intuitively, and compare two annotated tracks by eye and ear, adding and dragging marks where the alignment is not good enough.

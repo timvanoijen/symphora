@@ -24,8 +24,8 @@ SLOWEST, FASTEST = 0.2, 2.5
 MOST_CHANGE = 2.0
 """The speed changes at most this much per second."""
 
-CHOSEN = {"lstm": Settings(1.5, 0.0, 0.25), "dtw": Settings(1.5, 0.0, 0.25)}
-"""Out of 45 combinations, on the nocturne and the Fantaisie-Impromptu. A higher kp or a kd above 0
+CHOSEN = {"lstm": Settings(1.5, 0.0, 0.25), "dtw": Settings(1.5, 0.0, 0.25), "tempo": Settings(1.0, 0.0, 0.05)}
+"""Out of 45 combinations (tempo: 12), on the nocturne and the Fantaisie-Impromptu. A higher kp or a kd above 0
 follows slightly more closely, but changes speed much more."""
 
 

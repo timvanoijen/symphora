@@ -13,6 +13,7 @@ from tracker.data import RATE, ROOT, Pair, load_piece
 from tracker.dtw import speed_of
 from tracker.evaluate import LEAD, Concerts, fingerprint_dtw, load
 from tracker.features import read_wav
+from tracker.tempo import listen, load_tempo, refine
 
 GRAIN = 2048
 HOP = GRAIN // 2
@@ -64,6 +65,7 @@ def main():
     parser.add_argument("--live", required=True, help="part of the id of the recording to follow")
     parser.add_argument("--reference", required=True, help="part of the id of the recording that plays along")
     parser.add_argument("--dtw", action="store_true", help="follow with live DTW on the model's fingerprints")
+    parser.add_argument("--tempo", type=Path, help="as --dtw, with the speed and corrections of this tempo model")
     options = parser.parse_args()
     recordings = load_piece(options.piece)
     live, reference = (next(r for r in recordings if name in r.id) for name in (options.live, options.reference))
@@ -71,12 +73,16 @@ def main():
     concerts = Concerts([pair])
     model, _ = load(options.model)
     sound = concerts.live, concerts.reference, concerts.start
-    if options.dtw:
+    if options.tempo:
+        found = refine(load_tempo(options.tempo), *listen(model, concerts.live, concerts.reference, concerts.start[0].item()))
+        positions, speeds = (part[None] for part in found)
+    elif options.dtw:
         positions = fingerprint_dtw(model, *sound)
         speeds = speed_of(positions)
     else:
         positions, speeds, _ = model.follow(*sound)
-    orchestra, _ = conduct(positions, speeds, CHOSEN["dtw" if options.dtw else "lstm"])
+    way = "tempo" if options.tempo else "dtw" if options.dtw else "lstm"
+    orchestra, _ = conduct(positions, speeds, CHOSEN[way])
 
     folder = ROOT / "data" / "converted" / options.piece
     left, rate = read_wav(folder / f"{live.id}.wav")
@@ -86,7 +92,6 @@ def main():
     seconds = (orchestra[0].numpy() - LEAD) / RATE + pair.y[0]
     moments = np.arange(0, len(seconds) / RATE, HOP / rate)
     where = np.interp(moments, np.arange(len(seconds)) / RATE, seconds) * rate
-    way = "dtw" if options.dtw else "lstm"
     path = ROOT / "data" / "rendered" / options.piece / f"{live.id[:14]} followed by {reference.id[:14]} ({options.model.stem}, {way}).wav"
     write(path, left, play(right.numpy(), where), rate)
     print(f"Saved {path}")
