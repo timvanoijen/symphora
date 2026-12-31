@@ -52,6 +52,9 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
     var hearing by mutableStateOf(Hearing.BOTH)
     var hearSoloist by mutableStateOf(true)
 
+    /** Whether the orchestra takes over the tuning of the soloist. */
+    var inTune by mutableStateOf(true)
+
     /** Volume of everything, 0 to 1. */
     var volume by mutableStateOf(1f)
 
@@ -134,7 +137,7 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
                         wav.delete()
                     }
                 }
-                val recording = SoloInput.Recording(file.name, withContext(Dispatchers.IO) { Clip(samples) })
+                val recording = withContext(Dispatchers.IO) { SoloInput.Recording(file.name, Clip(samples), python.tuningOf(file)) }
                 inputs = inputs.filter { it.name != file.name } + recording
                 choose(recording)
             }
@@ -291,7 +294,7 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
             soloist = { if (hearSoloist) soloGain * volume else 0f },
         )
         if (hearing == Hearing.BOTH) hearing = Hearing.ORCHESTRA
-        duet = Duet(strings, keys, source, follower!!, start, threshold, loudness, { delay / 1000.0 }).also {
+        duet = Duet(strings, keys, source, follower!!, start, threshold, { inTune }, loudness, { delay / 1000.0 }).also {
             it.onDecision = { made ->
                 scope.launch {
                     if (isAccompanying) {

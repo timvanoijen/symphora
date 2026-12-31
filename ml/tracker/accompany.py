@@ -12,7 +12,8 @@ from tracker.data import RATE, ROOT
 from tracker.live import FOLLOWING, Decision, Score, follow_sound, load_models, load_score, read_mono
 from tracker.render import HOP, play
 from tracker.separate import RATE as SOUND_RATE
-from tracker.separate import read_stereo, write
+from tracker.separate import read_stereo, resample, write
+from tracker.tuning import difference, tuning_of
 
 FADE = 0.25
 
@@ -26,12 +27,14 @@ def volumes(decisions: list[Decision]) -> np.ndarray:
     return np.array(result)
 
 
-def render(decisions: list[Decision], solo: np.ndarray, orchestra: np.ndarray) -> np.ndarray:
-    """The soloist together with the orchestra, in stereo."""
+def render(decisions: list[Decision], solo: np.ndarray, orchestra: np.ndarray, cents: float = 0.0) -> np.ndarray:
+    """The soloist together with the orchestra, raised by [cents], in stereo."""
+    ratio = 2 ** (-cents / 1200)
+    orchestra = resample(orchestra, ratio) if cents else orchestra
     # A decision is about the moment at which its block of sound ends.
     times = (np.arange(len(decisions)) + 1) / RATE
     moments = np.arange(0, times[-1], HOP / SOUND_RATE)
-    where = np.interp(moments, times, [d.position for d in decisions]) * SOUND_RATE
+    where = np.interp(moments, times, [d.position for d in decisions]) * SOUND_RATE * ratio
     played = play(orchestra, where)
     loud = np.interp(np.arange(len(played)) / SOUND_RATE, times, volumes(decisions))
     length = min(len(solo), len(played))
@@ -72,6 +75,7 @@ def main():
     parser.add_argument("--threshold", type=float, default=-50.0)
     parser.add_argument("--alignment", type=Path, help="seconds of the recording and of the solo that belong together")
     parser.add_argument("--swap", action="store_true", help="the columns of the alignment are the other way around")
+    parser.add_argument("--keep-tuning", action="store_true", help="do not tune the orchestra to the soloist")
     parser.add_argument("--name", required=True)
     parser.add_argument("--threads", type=int, default=2)
     options = parser.parse_args()
@@ -80,7 +84,11 @@ def main():
     score = load_score(options.concert, models)
     print("The piano rests at", ", ".join(f"{a:.0f}-{b:.0f}" for a, b in score.rests()))
     print("Cadenzas:", ", ".join(f"{a / RATE:.0f}-{b / RATE:.0f}" for a, b in score.cadenzas) or "none")
-    decisions = follow_sound(score, models, read_mono(options.solo), options.start, options.threshold)
+    live = read_mono(options.solo)
+    tuning = tuning_of(live).cents
+    cents = 0.0 if options.keep_tuning else difference(tuning, score.tuning)
+    print(f"Tuning: soloist {tuning:+.0f} cents, recording {score.tuning:+.0f}; the orchestra is changed by {cents:+.0f}")
+    decisions = follow_sound(score, models, live, options.start, options.threshold, tuning)
     print("Steps:", dict(Counter(d.state for d in decisions)))
     if options.alignment:
         path = np.loadtxt(options.alignment)[:, ::-1 if options.swap else 1]
@@ -89,7 +97,7 @@ def main():
     log.parent.mkdir(parents=True, exist_ok=True)
     np.savetxt(log, [[(i + 1) / RATE, d.position, d.soloist, d.speed, ("leading", "following", "waiting").index(d.state), d.alike, d.level]
                      for i, d in enumerate(decisions)], "%.3f", header="time, orchestra, soloist, speed, state, alike, level")
-    sound = render(decisions, read_stereo(options.solo), read_stereo(options.concert / "orchestra.wav"))
+    sound = render(decisions, read_stereo(options.solo), read_stereo(options.concert / "orchestra.wav"), cents)
     write(log.with_suffix(".wav"), sound / max(1.0, np.abs(sound).max() / 0.98))
     print(f"Saved {log.with_suffix('.wav')}")
 

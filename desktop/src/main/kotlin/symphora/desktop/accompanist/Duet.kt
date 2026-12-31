@@ -5,6 +5,7 @@ import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.pow
 import symphora.desktop.audio.Clip
 import symphora.desktop.audio.RATE
 import symphora.desktop.audio.Stretcher
@@ -54,6 +55,7 @@ class Duet(
     private val follower: FollowerProcess,
     private val start: Double,
     private val threshold: Double,
+    private val inTune: () -> Boolean,
     private val loudness: Loudness,
     /** Seconds between playing a note and its arrival here, on top of what is known. */
     private val delay: () -> Double,
@@ -75,7 +77,7 @@ class Duet(
     @Volatile private var heard = 0L
 
     fun begin() {
-        follower.begin(start, threshold) {
+        follower.begin(start, threshold, (input as? SoloInput.Recording)?.tuning) {
             decision = it
             onDecision(it)
         }
@@ -145,16 +147,21 @@ class Duet(
             val scratch = FloatArray(hop)
             val mixed = FloatArray(hop)
             val bytes = ByteArray(4 * hop)
+            var cents: Double? = null
             var frame = 0L
             while (!isOver && pursuit.position < orchestra.duration) {
                 heard = line.longFramePosition
                 val lead = (frame - heard).toDouble() / RATE
                 val before = pursuit.volume
                 val audible = pursuit.next(decision, System.nanoTime(), lead, hop.toDouble() / RATE)
+                // At once at the beginning; what becomes known later slides in.
+                val wanted = decision?.tuning?.let { if (inTune()) it else 0.0 }
+                if (wanted != null) cents = cents?.let { it + (wanted - it).coerceIn(-SLIDE * hop / RATE, SLIDE * hop / RATE) } ?: wanted
+                val pitch = 2.0.pow((cents ?: 0.0) / 1200)
                 mixed.fill(0f)
                 if (audible || before > 0) {
                     for ((stretcher, loud) in listOf(strings to loudness.orchestra(), keys to loudness.piano())) {
-                        stretcher.next(pursuit.position, scratch)
+                        stretcher.next(pursuit.position, scratch, pitch)
                         for (i in 0 until hop) mixed[i] += scratch[i] * loud * (before + (pursuit.volume - before) * i / hop)
                     }
                 }
@@ -179,5 +186,8 @@ class Duet(
 
     private companion object {
         const val BLOCKS_BUFFERED = 4
+
+        /** Cents per second. */
+        const val SLIDE = 15.0
     }
 }

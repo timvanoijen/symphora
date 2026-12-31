@@ -36,11 +36,14 @@ def read_stereo(path: Path) -> np.ndarray:
     """Any recording as samples x 2 at RATE."""
     sound, rate = soundfile.read(path, dtype="float32", always_2d=True)
     sound = sound[:, [0, -1]]
-    if rate != RATE:
-        size = round(len(sound) * RATE / rate)
-        spectrum = np.fft.rfft(sound, axis=0)[: size // 2 + 1]
-        sound = (np.fft.irfft(spectrum, size, axis=0) * size / len(sound)).astype(np.float32)
-    return sound
+    return sound if rate == RATE else resample(sound, RATE / rate)
+
+
+def resample(sound: np.ndarray, ratio: float) -> np.ndarray:
+    """[ratio] times as many samples for the same sound. Played at the old rate, it is lower and slower."""
+    size = round(len(sound) * ratio)
+    spectrum = np.fft.rfft(sound, axis=0)[: size // 2 + 1]
+    return (np.fft.irfft(spectrum, size, axis=0) * size / len(sound)).astype(np.float32)
 
 
 def write(path: Path, sound: np.ndarray):

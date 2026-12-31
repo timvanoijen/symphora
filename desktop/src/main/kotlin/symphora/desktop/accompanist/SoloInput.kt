@@ -24,7 +24,7 @@ sealed interface SoloInput {
     }
 
     /** A recording of a pianist, heard as if it were played now. */
-    class Recording(override val name: String, val clip: Clip) : SoloInput
+    class Recording(override val name: String, val clip: Clip, /** In cents, if known. */ val tuning: Double?) : SoloInput
 
     companion object {
         private val formats = listOf(1, 2).map { AudioFormat(RATE.toFloat(), 16, it, true, false) }

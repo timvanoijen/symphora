@@ -2,11 +2,15 @@ package symphora.desktop.accompanist
 
 import java.io.File
 import java.nio.file.Files
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import symphora.desktop.audio.Stretcher
 
 class DuetTest {
     private val hop = 1024.0 / 44100
@@ -42,6 +46,25 @@ class DuetTest {
         val pursuit = Pursuit(0.0)
         pursuit.next(decision(0.0, 30.0, 1.0), 0, 0.0, hop)
         assertEquals(30.0, pursuit.position, 0.01)
+    }
+
+    @Test
+    fun `the orchestra can be tuned without changing its speed`() {
+        val rate = 44100
+        // A tone of 440 Hz that begins after one second.
+        val sound = ShortArray(3 * rate) { if (it < rate) 0 else (10000 * sin(2 * PI * 440 * it / rate)).toInt().toShort() }
+        val stretcher = Stretcher(sound)
+        val pitch = 2.0.pow(31.0 / 1200)
+        val block = FloatArray(Stretcher.HOP)
+        val heard = ArrayList<Float>()
+        while (heard.size < 5 * rate / 2) {
+            stretcher.next(heard.size.toDouble() / rate, block, pitch)
+            heard += block.toList()
+        }
+        assertEquals(1.0, heard.indexOfFirst { abs(it) > 0.1f }.toDouble() / rate, 0.03)
+        // Counting periods in one second.
+        val periods = (5 * rate / 4 until 9 * rate / 4).count { heard[it] < 0 && heard[it + 1] >= 0 }
+        assertEquals(440 * pitch, periods.toDouble(), 2.0)
     }
 
     @Test

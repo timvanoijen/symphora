@@ -204,6 +204,7 @@ Tim wanted to test the feasibility of the actual use before improving the models
 - **Its licence is unclear, possibly non-commercial.** It must be cleared or replaced before Symphora is distributed.
 - **Rests**: DTW also matches silence with silence, so during a tutti every place in it stays possible, and the first notes of the soloist decide. The orchestra leads while the piano rests, waits just after an expected entry if nobody comes, and waits when the soloist stops in the middle of a solo.
 - **Cadenzas**: a solo between two rests in which the orchestra is nearly silent. If it does not sound like the one in the recording, the orchestra comes in after one second of silence, so about a second late; the soloist can also cue it with a key. Hearing the final trill would be better. The threshold separates the two known cadenzas from other solos only narrowly in one of the recordings.
+- **Tuning** (Tim, 2026-12-31): the orchestra takes over the tuning of the soloist. The two Mozart recordings are 31 cents apart, almost a third of a semitone, and constant throughout. `tracker.tuning` measures the partials of both pianos. For a recording that is done beforehand; with a microphone it takes about four seconds of playing, after which the orchestra slides to it. This works up to half a semitone; historical pitch, a whole semitone lower, does not.
 
 Whole first movements, exactly as it would go live, while the piano plays:
 

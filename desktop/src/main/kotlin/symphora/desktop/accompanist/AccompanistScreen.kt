@@ -107,6 +107,10 @@ private fun Sidebar(state: Accompanist, chooseConcert: () -> Unit, chooseSolo: (
         Label("Raise it if the orchestra is always late.", color = Colors.faint, size = 11.sp)
         Label("Not used for a recording.", color = Colors.faint, size = 11.sp)
         Spacer(Modifier.height(6.dp))
+        Button("Tune the orchestra to the soloist", chosen = state.inTune) { state.inTune = !state.inTune }
+        val cents = state.decision?.tuning?.roundToInt()
+        Label(if (cents == null || !state.inTune) "With a microphone, after some seconds of playing." else "Now ${if (cents > 0) "+" else ""}$cents hundredths of a semitone.", color = Colors.faint, size = 11.sp)
+        Spacer(Modifier.height(6.dp))
         Label("Use headphones with a microphone: it must not", color = Colors.referenceText, size = 11.sp)
         Label("hear the orchestra.", color = Colors.referenceText, size = 11.sp)
     }

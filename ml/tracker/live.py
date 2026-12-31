@@ -23,8 +23,10 @@ from tracker.data import NOTES, PIANO, RATE, ROOT
 from tracker.dtw import FASTEST as FURTHEST
 from tracker.evaluate import LEARNED_COSTS, load
 from tracker.features import FINE_RATE, Ear, features
-from tracker.tempo import AFTER, BEFORE, SPANS, _around, _slopes, load_tempo
 from tracker.dtw import speed_of
+from tracker.tempo import AFTER, BEFORE, SPANS, _around, _slopes, load_tempo
+from tracker.tuning import CERTAIN, Tuning, difference, tuning_of
+from tracker.tuning import SIZE as TUNING_SIZE
 
 SOUND_RATE = 44100
 STEP_SAMPLES = SOUND_RATE // RATE
@@ -85,6 +87,7 @@ class Score:
     def __init__(self, piano: torch.Tensor, tracker, orchestra: torch.Tensor | None = None):
         resting = rests_of(piano, REST)
         steps = len(resting)
+        self.tuning = tuning_of(piano, SOUND_RATE).cents
         self.resting = torch.from_numpy(resting)
         found = features(piano, SOUND_RATE)[:, :: FINE_RATE // RATE, PIANO : PIANO + NOTES]
         found = torch.nn.functional.pad(found, (0, 0, 0, max(0, steps - found.shape[1])))[:, :steps]
@@ -235,6 +238,9 @@ class Follower:
         ], dim=1)
 
 
+SURE_OF_TUNING = 4.0
+"""Seconds of playing after which the measured tuning is used."""
+
 LEADING, FOLLOWING, WAITING = "leading", "following", "waiting"
 LATE = RATE // 4
 """The orchestra plays on for this long after an expected entry, then waits for it."""
@@ -257,6 +263,8 @@ class Decision:
     soloist: float
     alike: float
     level: float
+    tuning: float = 0.0
+    """By how many cents to raise the orchestra, to be in tune with the soloist."""
 
 
 class Conductor:
@@ -326,8 +334,13 @@ class Conductor:
 class Performance:
     """A soloist and an orchestra, from [start] seconds in the recording."""
 
-    def __init__(self, score: Score, models, start: float, threshold: float = -50.0):
+    def __init__(self, score: Score, models, start: float, threshold: float = -50.0, tuning: float | None = None):
+        """[tuning]: that of the soloist in cents, if known before."""
         self.score, self.models = score, models
+        self.known_tuning = tuning
+        self.tuning = Tuning(SOUND_RATE)
+        self.unmeasured = []
+        self.measured = 0.0
         self.follower = Follower(score, *models, start * RATE, threshold)
         self.conductor = Conductor(score, start * RATE)
         self.likeness = 1.0
@@ -335,6 +348,7 @@ class Performance:
     def play(self, samples: torch.Tensor) -> Decision:
         """The next STEP_SAMPLES samples of the soloist."""
         heard = self.follower.hear(samples)
+        self._tune(samples, heard)
         if heard.playing:
             # Averaged over about five seconds.
             self.likeness += (heard.alike - self.likeness) / (5 * RATE)
@@ -345,7 +359,23 @@ class Performance:
                 self.cue()
         # However long a cadenza takes, the orchestra does not come in before its end.
         ends = [b for a, b in self.score.cadenzas if a < self.conductor.orchestra <= b and heard.playing and heard.position <= b]
-        return self.conductor.decide(heard, ends[0] if ends else len(self.score) - 1)
+        decision = self.conductor.decide(heard, ends[0] if ends else len(self.score) - 1)
+        if self.known_tuning is not None:
+            decision.tuning = difference(self.known_tuning, self.score.tuning)
+        return decision
+
+    def _tune(self, samples: torch.Tensor, heard: Heard):
+        """Measures the soloist's tuning while they play. It takes a few seconds to be sure."""
+        if not heard.playing or heard.level < self.follower.threshold:
+            self.unmeasured = []
+            return
+        self.unmeasured.append(samples)
+        if len(self.unmeasured) * STEP_SAMPLES >= TUNING_SIZE:
+            self.tuning.add(torch.cat(self.unmeasured)[-TUNING_SIZE:])
+            self.measured += len(self.unmeasured) / RATE
+            self.unmeasured = []
+            if self.measured >= SURE_OF_TUNING and self.tuning.agreement >= CERTAIN:
+                self.known_tuning = self.tuning.cents
 
     def cue(self):
         """The orchestra comes in now: at the end of this cadenza, or else after the current solo."""
@@ -377,9 +407,10 @@ def load_score(concert: Path, models) -> Score:
     return Score(read_mono(concert / "piano.wav"), models[0], read_mono(concert / "orchestra.wav"))
 
 
-def follow_sound(score: Score, models, live: torch.Tensor, start: float = 0.0, threshold: float = -50.0) -> list[Decision]:
+def follow_sound(score: Score, models, live: torch.Tensor, start: float = 0.0, threshold: float = -50.0,
+                 tuning: float | None = None) -> list[Decision]:
     """Exactly what would happen live, as fast as the computer can. [start] in seconds."""
-    performance = Performance(score, models, start, threshold)
+    performance = Performance(score, models, start, threshold, tuning)
     blocks = live[: len(live) // STEP_SAMPLES * STEP_SAMPLES].reshape(-1, STEP_SAMPLES)
     return [performance.play(block) for block in blocks]
 
@@ -392,7 +423,7 @@ def main():
     models = load_models()
     score = load_score(options.concert, models)
     say = lambda message: print(json.dumps(message), flush=True)
-    say({"ready": True, "rests": score.rests(), "cadenzas": [(a / RATE, b / RATE) for a, b in score.cadenzas]})
+    say({"ready": True, "rests": score.rests(), "cadenzas": [(a / RATE, b / RATE) for a, b in score.cadenzas], "tuning": score.tuning})
     source = sys.stdin.buffer
     performance = None
     # A block may be preceded by a command: a line of JSON of its own.
@@ -400,7 +431,7 @@ def main():
         if kind == b"c":
             command = json.loads(source.readline())
             if "start" in command:
-                performance = Performance(score, models, command["start"], command["threshold"])
+                performance = Performance(score, models, command["start"], command["threshold"], command.get("tuning"))
             elif "cue" in command:
                 performance.cue()
             elif performance:

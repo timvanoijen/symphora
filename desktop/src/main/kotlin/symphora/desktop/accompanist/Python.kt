@@ -20,6 +20,13 @@ class Python(private val folder: File) {
     val obstacle: String?
         get() = if (program.exists()) null else "Python is not installed yet: run ml/setup.ps1 (see CLAUDE.md)"
 
+    /** The tuning of a recording in cents above A = 440 Hz, or null if it is not clear. Takes some seconds. */
+    fun tuningOf(recording: File): Double? {
+        if (obstacle != null) return null
+        val process = start("tracker.tuning", recording.absolutePath)
+        return process.inputStream.bufferedReader().readText().trim().toDoubleOrNull()
+    }
+
     fun start(module: String, vararg arguments: String): Process {
         val log = File(folder, "data/logs/$module.txt").also { it.parentFile.mkdirs() }
         return ProcessBuilder(program.path, "-W", "ignore", "-u", "-m", module, *arguments)
@@ -78,6 +85,8 @@ class Decision(
     val alike: Double,
     /** Loudness of the soloist in decibels, 0 being the loudest possible. */
     val level: Double,
+    /** By how many cents (hundredths of a semitone) to raise the orchestra, to be in tune with the soloist. */
+    val tuning: Double = 0.0,
 )
 
 /** The running tracker for one concerto. */
@@ -110,15 +119,18 @@ class FollowerProcess(private val python: Python, concert: File, onReady: (List<
 
     private fun JsonObject.toDecision(time: Long): Decision {
         fun number(name: String) = getValue(name).jsonPrimitive.double
-        return Decision(time, number("position"), number("speed"), getValue("state").jsonPrimitive.content, number("soloist"), number("alike"), number("level"))
+        return Decision(time, number("position"), number("speed"), getValue("state").jsonPrimitive.content, number("soloist"), number("alike"), number("level"), number("tuning"))
     }
 
-    /** Follows a new performance, which begins at [start] seconds in the recording. */
+    /**
+     * Follows a new performance, which begins at [start] seconds in the recording. [tuning] is that of the
+     * soloist in cents, if it is known already.
+     */
     @Synchronized
-    fun begin(start: Double, threshold: Double, onDecision: (Decision) -> Unit) {
+    fun begin(start: Double, threshold: Double, tuning: Double?, onDecision: (Decision) -> Unit) {
         session++
         this.onDecision = onDecision
-        command("""{"start": $start, "threshold": $threshold}""")
+        command("""{"start": $start, "threshold": $threshold, "tuning": $tuning}""")
     }
 
     /** Sound softer than [threshold] decibels counts as silence. */
