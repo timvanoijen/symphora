@@ -5,8 +5,7 @@ import javax.sound.sampled.AudioSystem
 import kotlin.concurrent.thread
 
 /** One recording in the mix. [timeAt] converts time on the shared time axis to time in the recording. */
-class Voice(clip: Clip, val left: () -> Float, val right: () -> Float, val timeAt: (Double) -> Double) {
-    val gain = clip.gain
+class Voice(clip: Clip, val left: () -> Float, val right: () -> Float, val timeAt: (Double) -> Double, val gain: Float = clip.gain) {
     val stretcher = Stretcher(clip.samples)
 }
 

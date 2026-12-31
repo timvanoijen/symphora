@@ -195,6 +195,31 @@ Tim was not convinced by the rendered result and suspected that the similarity c
 - Hearing the present tempo as well as the marks tell it would gain far more than was won so far. The marks are straight lines between placed moments, so they say little about tempo within a beat.
 - **[proposal]** Next: train the fingerprints and the tempo together, on more pieces.
 
+## The accompanist, first version (2026-12-31)
+
+Tim wanted to test the feasibility of the actual use before improving the models further. This brings parts of milestones 4 to 7 forward. `./gradlew :desktop:accompany` opens an app that separates a recording of a concerto, shows and plays the orchestra and the piano, and lets the orchestra follow a microphone or a recording of a pianist.
+
+- **Python runs next to the app.** The app sends sound to `tracker.live` in blocks of 50 ms and gets back where the orchestra should be and how fast it should play. So live and training use the same code (gap 8). A block takes about 12 ms for a movement of 13 minutes. Rust and ONNX can come later.
+- **Separation**: BS-RoFormer SW, made by others for pop music, works surprisingly well. On a mix of solo piano with a real orchestra both parts came out at 14.4 dB. In the orchestral opening of Chopin 2 the piano part is about 100 dB softer than the mix. On the Intel graphics chip, through OpenVINO, it takes about the duration of the recording; on the processor about three times as long.
+- **Its licence is unclear, possibly non-commercial.** It must be cleared or replaced before Symphora is distributed.
+- **Rests**: DTW also matches silence with silence, so during a tutti every place in it stays possible, and the first notes of the soloist decide. The orchestra leads while the piano rests, waits just after an expected entry if nobody comes, and waits when the soloist stops in the middle of a solo.
+- **Cadenzas**: a solo between two rests in which the orchestra is nearly silent. If it does not sound like the one in the recording, the orchestra comes in after one second of silence, so about a second late; the soloist can also cue it with a key. Hearing the final trill would be better. The threshold separates the two known cadenzas from other solos only narrowly in one of the recordings.
+
+Whole first movements, exactly as it would go live, while the piano plays:
+
+| | Typical error | Within 100 ms | Within 300 ms |
+|---|---|---|---|
+| Mozart 12, orchestra A follows pianist B | 0.07 s | 67% | 96% |
+| Mozart 12, orchestra B follows pianist A | 0.07 s | 68% | 96% |
+| Chopin 2, orchestra follows the soloist of the two-piano recording | 0.08 s | 59% | 93% |
+| Chopin 2, the second piano follows the soloist with orchestra | 0.08 s | 57% | 93% |
+
+- The models had not been trained on concertos. Every entry after a tutti was found.
+- Judged against an offline alignment of the mixes, exact to 0.1 s at best. Cadenzas are not judged.
+- In the two-piano recording, the soloist was split off with the other recording as a guide (`tracker.guided`), as timbre cannot tell two pianos apart. Its Chopin numbers are therefore somewhat flattered.
+- A recorded soloist does not listen to the orchestra. Where the tuttis differ in length, the orchestra waits or jumps at the entry, which would not happen with a real one.
+- **Not tested yet**: a real microphone, with its noise, room and delay, and a soloist who reacts. With loudspeakers the microphone would also hear the orchestra; use headphones for now.
+
 ## Annotation tool (first version, 2026-12-29)
 
 Requirements from Tim: load several tracks of one piece easily, mark start and end intuitively, and compare two annotated tracks by eye and ear, adding and dragging marks where the alignment is not good enough.

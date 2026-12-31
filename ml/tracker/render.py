@@ -21,15 +21,19 @@ SEARCH = 600
 
 
 def play(sound: np.ndarray, where: np.ndarray) -> np.ndarray:
-    """[sound] with sample where[i] heard at moment i * HOP, at unchanged pitch (WSOLA)."""
+    """[sound] with sample where[i] heard at moment i * HOP, at unchanged pitch (WSOLA).
+
+    [sound] may have channels in its second dimension; they are shifted together."""
+    channels = sound.reshape(len(sound), -1)
     window = np.hanning(GRAIN + 1)[:-1]
-    padded = np.pad(sound, (GRAIN + SEARCH, 2 * GRAIN + SEARCH))
-    result = np.zeros(len(where) * HOP + GRAIN)
+    padded = np.pad(channels, ((GRAIN + SEARCH, 2 * GRAIN + SEARCH), (0, 0)))
+    mono = padded.sum(axis=1)
+    result = np.zeros((len(where) * HOP + GRAIN, channels.shape[1]))
     follows = None
     for i, place in enumerate(where):
         start = int(np.clip(place, 0, len(sound))) + SEARCH + GRAIN - HOP
         if follows is not None:
-            around = padded[start - SEARCH : start + SEARCH + GRAIN]
+            around = mono[start - SEARCH : start + SEARCH + GRAIN]
             if len(around) == GRAIN + 2 * SEARCH:
                 # The shift at which this grain continues the previous one best.
                 spectrum = np.fft.rfft(around, 8192) * np.conj(np.fft.rfft(follows, 8192))
@@ -40,11 +44,11 @@ def play(sound: np.ndarray, where: np.ndarray) -> np.ndarray:
         grain = padded[start : start + GRAIN]
         if len(grain) < GRAIN:
             break
-        result[i * HOP : i * HOP + GRAIN] += grain * window
-        follows = padded[start + HOP : start + HOP + GRAIN]
+        result[i * HOP : i * HOP + GRAIN] += grain * window[:, None]
+        follows = mono[start + HOP : start + HOP + GRAIN]
         if len(follows) < GRAIN:
             break
-    return result[HOP:]
+    return result[HOP:].reshape((-1,) + sound.shape[1:])
 
 
 def write(path: Path, left: np.ndarray, right: np.ndarray, rate: int):

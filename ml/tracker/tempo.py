@@ -48,18 +48,19 @@ def _around(values: torch.Tensor, positions: torch.Tensor, before: int, after: i
     return values.gather(1, index.clamp(0, values.shape[1] - 1)) * inside
 
 
-def _slopes(alike: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+def _slopes(alike: torch.Tensor, positions: torch.Tensor, first: int = 0) -> torch.Tensor:
+    """For the steps from [first] on."""
     steps, places = alike.shape
     ago = torch.arange(0, SPANS[-1], 4)
     shift = torch.tensor([-4, -2, 0, 2, 4])
-    row = torch.arange(steps)[:, None] - ago
-    fits = []
-    for slope in SLOPES:
-        column = (positions[:, None, None] + shift[:, None] - ago * slope).round().long()
-        inside = (row >= 0)[:, None] & (column >= 0) & (column < places)
-        found = alike[row.clamp(min=0)[:, None], column.clamp(0, places - 1)] * inside
-        fits += [found[..., ago < span].mean(dim=-1).amax(dim=-1) for span in SPANS]
-    return torch.stack(fits, -1)
+    row = torch.arange(first, steps)[:, None] - ago
+    positions = positions[first:]
+    # steps x slopes x shifts x moments
+    column = (positions[:, None, None, None] + shift[:, None] - ago * SLOPES[:, None, None]).round().long()
+    inside = (row >= 0)[:, None, None] & (column >= 0) & (column < places)
+    found = alike[row.clamp(min=0)[:, None, None], column.clamp(0, places - 1)] * inside
+    fits = [found[..., : int((ago < span).sum())].mean(dim=-1).amax(dim=-1) for span in SPANS]
+    return torch.stack(fits, -1).flatten(1)
 
 
 @torch.no_grad()
@@ -94,11 +95,13 @@ class Tempo(nn.Module):
         self.lstm = nn.LSTM(64, hidden, batch_first=True)
         self.answer = nn.Linear(hidden, 2)
 
-    def forward(self, seen: torch.Tensor):
-        """seen: batch x steps x clues. Returns the correction in seconds and the logarithm of the speed."""
+    def forward(self, seen: torch.Tensor, state=None):
+        """seen: batch x steps x clues. Returns the correction in seconds, the logarithm of the speed
+        and the memory, to continue with later."""
         seen = (seen[..., self.chosen] - self.middle) / self.spread
-        answer = self.answer(self.lstm(self.look(seen))[0])
-        return answer[..., 0], answer[..., 1]
+        memory, state = self.lstm(self.look(seen), state)
+        answer = self.answer(memory)
+        return answer[..., 0], answer[..., 1], state
 
 
 def warped(pair: Pair, random: np.random.Generator):
@@ -146,7 +149,7 @@ def study(tracker, live, reference, truth, trusted) -> dict:
 @torch.no_grad()
 def refine(model: Tempo, positions: torch.Tensor, seen: torch.Tensor):
     """Corrected positions and speeds, for the controller."""
-    correction, log_speed = model(seen.float()[None])
+    correction, log_speed, _ = model(seen.float()[None])
     return positions + correction[0] * RATE, log_speed[0].exp()
 
 
@@ -164,7 +167,7 @@ def train(model: Tempo, studied: list[dict], updates: int, seed: int, length: in
             first = random.integers(len(one["positions"]) - length)
             parts.append([one[k][first : first + length].float() for k in ("clues", "positions", "truth", "speed", "trusted")])
         seen, positions, truth, speed, counts = (torch.stack(part) for part in zip(*parts))
-        correction, log_speed = model(seen)
+        correction, log_speed, _ = model(seen)
         wanted = (truth - positions) / RATE
         # A lost tracker cannot be corrected here, and the first two seconds are for finding the tempo.
         counts = counts * (wanted.abs() < 1)

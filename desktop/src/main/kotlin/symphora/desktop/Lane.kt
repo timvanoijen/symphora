@@ -86,7 +86,7 @@ private fun DrawScope.drawUnmatched(from: Float, to: Float) {
     drawRect(Colors.unmatched, Offset(from, size.height - edge), Size(to - from, edge))
 }
 
-private inline fun DrawScope.drawWave(clip: Clip, color: Color, timeAt: (Double) -> Double) {
+internal inline fun DrawScope.drawWave(clip: Clip, color: Color, timeAt: (Double) -> Double) {
     if (clip.peak == 0f) return
     val middle = size.height / 2
     val scale = middle * 0.92f / clip.peak

@@ -1,0 +1,155 @@
+import dataclasses
+
+import numpy as np
+import pytest
+import torch
+
+from tracker import dtw
+from tracker.data import NOTES, PIANO, RATE
+from tracker.evaluate import LEARNED_COSTS
+from tracker.features import FINE_RATE, Ear, features
+from tracker.live import FOLLOWING, LEADING, SOUND_RATE, STEP_SAMPLES, WAITING, Conductor, Follower, Heard, Performance, Score, without_short
+from tracker.model import Comparing
+from tracker.tempo import Tempo, clues
+
+
+def melody(seconds: float, seed: int = 0, speed: float = 1.0) -> torch.Tensor:
+    """A random tune with four fading notes per second."""
+    random = np.random.default_rng(seed)
+    sound = np.zeros(int(seconds * SOUND_RATE))
+    for i in range(int(seconds * 4 * speed)):
+        start = int(i / 4 / speed * SOUND_RATE)
+        time = np.arange(min(SOUND_RATE // 2, len(sound) - start)) / SOUND_RATE
+        pitch = 440 * 2 ** ((random.integers(40, 84) - 69) / 12)
+        sound[start : start + len(time)] += 0.2 * np.sin(2 * np.pi * pitch * time) * np.exp(-6 * time)
+    return torch.from_numpy(sound).float()
+
+
+def silence(seconds: float) -> torch.Tensor:
+    return torch.zeros(int(seconds * SOUND_RATE))
+
+
+def blocks(sound: torch.Tensor) -> torch.Tensor:
+    return sound[: len(sound) // STEP_SAMPLES * STEP_SAMPLES].reshape(-1, STEP_SAMPLES)
+
+
+@pytest.fixture(scope="module")
+def models():
+    torch.manual_seed(0)
+    return Comparing().eval(), Tempo().eval()
+
+
+def perform(score, models, live, start=0.0):
+    follower, conductor = Follower(score, *models, start * RATE), Conductor(score, start * RATE)
+    return [conductor.decide(follower.hear(block)) for block in blocks(live)]
+
+
+def test_sound_in_blocks_gives_the_same_features():
+    sound = melody(3)
+    ear = Ear(SOUND_RATE)
+    found = torch.cat([ear.hear(block) for block in blocks(sound)], dim=1)
+    # The first of all features is that of no sound at all.
+    assert torch.allclose(found, features(sound, SOUND_RATE)[:, 1:], atol=1e-4)
+
+
+def test_live_following_equals_following_afterwards(models):
+    reference, live = melody(20), melody(16, speed=1.25)
+    score = Score(reference, models[0])
+    assert not score.resting[:380].any()
+    follower = Follower(score, *models, 0)
+    seen, places = [], []
+    clues_of = follower._clues
+    follower._clues = lambda sound: seen.append(clues_of(sound)) or seen[-1]
+    for block in blocks(live):
+        follower.hear(block)
+        places.append(follower.place)
+    sound = features(live, SOUND_RATE)[:, FINE_RATE // RATE :: FINE_RATE // RATE, PIANO : PIANO + NOTES].permute(1, 0, 2)
+    with torch.no_grad():
+        prints = models[0].encode(sound[None])
+    positions = dtw.follow(prints, score.prints[None], torch.tensor([0.0]), LEARNED_COSTS)[0]
+    # Afterwards, the first step does not move yet.
+    assert torch.allclose(torch.tensor(places)[10:], positions[10:], atol=0.05)
+    whole = clues(sound, score.sound, prints[0], score.prints, positions)
+    # From when the memory of four seconds is filled.
+    wrong = (torch.cat(seen)[100:] - whole[100:]).abs() > 0.02
+    # A place that lies exactly between two steps may be rounded either way.
+    assert wrong.float().mean() < 1e-3
+
+
+def test_short_silences_are_no_rests():
+    flags = np.array([1, 1, 0, 1, 0, 0, 1, 1, 1], bool)
+    assert without_short(flags, 2).tolist() == [True, True, False, False, False, False, True, True, True]
+
+
+def test_the_rests_of_the_piano_are_found(models):
+    score = Score(torch.cat([silence(5), melody(5), silence(4), melody(3)]), models[0])
+    (a, b), (c, d) = score.rests()
+    assert a == 0 and abs(b - 5) <= 0.1 and abs(c - 10) < 0.7 and abs(d - 14) <= 0.1
+
+
+@pytest.mark.parametrize("wait", [2.0, 5.0, 9.0])
+def test_the_orchestra_leads_in_a_rest_and_meets_an_early_or_late_entry(models, wait):
+    tune = melody(8)
+    score = Score(torch.cat([silence(5), tune]), models[0])
+    done = perform(score, models, torch.cat([silence(wait), tune]))
+    assert done[RATE].state == LEADING and done[RATE].speed > 0.9
+    if wait > 6:
+        # Nobody came in: the orchestra stands still just after the expected entry.
+        before = done[int(wait * RATE) - 5]
+        assert before.state == WAITING and before.speed == 0 and 5 <= before.position < 5.7
+    after = done[int((wait + 4) * RATE)]
+    assert after.state == FOLLOWING and abs(after.position - 9) < 0.3
+
+
+def test_the_orchestra_waits_for_a_soloist_who_stops(models):
+    tune = melody(12)
+    score = Score(tune, models[0])
+    middle = 6 * SOUND_RATE
+    done = perform(score, models, torch.cat([tune[:middle], silence(6), tune[middle:]]))
+    stopped = done[int(11.5 * RATE)]
+    assert stopped.state == WAITING and stopped.speed == 0 and stopped.position < 8
+    assert abs(done[int(16 * RATE)].position - 10) < 0.3
+
+
+def test_at_the_start_the_orchestra_waits_for_the_soloist(models):
+    tune = melody(10)
+    done = perform(Score(tune, models[0]), models, torch.cat([silence(3), tune[3 * SOUND_RATE :]]), start=3.0)
+    assert done[50].state == WAITING and done[50].position == 3
+    assert abs(done[-1].position - 10) < 0.4
+
+
+def test_a_large_error_is_jumped_over(models):
+    score = Score(melody(30), models[0])
+    conductor = Conductor(score, 0)
+    for _ in range(12):
+        decision = conductor.decide(Heard(200.0, 1.0, True, 100, 1.0, -20.0))
+    assert abs(decision.position * RATE - 200) < 5
+
+
+def test_after_a_cadenza_of_their_own_the_orchestra_comes_in(models):
+    """The recording has a cadenza of 18 seconds; this soloist plays something else of 25 seconds."""
+    hum = 0.1 * torch.sin(2 * np.pi * 220 * torch.arange(5 * SOUND_RATE) / SOUND_RATE)
+    piano = torch.cat([melody(3), silence(2), melody(18), silence(6)])
+    orchestra = torch.cat([hum, silence(18), hum, silence(1)])
+    score = Score(piano, models[0], orchestra)
+    [(a, b)] = score.cadenzas
+    assert abs(a / RATE - 5) < 0.3 and abs(b / RATE - 23) < 0.3
+    performance = Performance(score, models, 0.0)
+    # Untrained fingerprints find everything alike.
+    performance.likeness = 0.0
+    hear = performance.follower.hear
+    performance.follower.hear = lambda block: dataclasses.replace(hear(block), alike=0.2)
+    live = torch.cat([melody(3), silence(2), melody(25, seed=5), silence(3)])
+    done = [performance.play(block) for block in blocks(live)]
+    assert not any(d.state == LEADING for d in done[7 * RATE : 29 * RATE])
+    assert done[-1].state == LEADING and 23 <= done[-1].position < 26
+
+
+def test_the_orchestra_can_be_cued_by_hand(models):
+    score = Score(torch.cat([melody(20), silence(5)]), models[0])
+    performance = Performance(score, models, 0.0)
+    for block in blocks(melody(4)):
+        performance.play(block)
+    performance.cue()
+    decision = performance.play(silence(0.05))
+    assert decision.state == LEADING and abs(decision.position - 20) < 0.7

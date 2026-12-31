@@ -63,20 +63,43 @@ def magnitudes(samples: torch.Tensor, rate: int) -> torch.Tensor:
     return torch.hypot(both[:, :BINS], both[:, BINS:])
 
 
-def compress(magnitudes: torch.Tensor) -> torch.Tensor:
-    """Loudness on a logarithmic scale of 0 to 1, relative to the loudest recent sound."""
+class Ear:
+    """The same as [features], for sound that comes in bit by bit."""
+
+    def __init__(self, rate: int):
+        self.kernels = _kernels(rate).T
+        self.hop = rate // FINE_RATE
+        self.heard = torch.zeros(self.kernels.shape[0])
+        self.level = 1e-3
+        self.before = torch.zeros(ONSET_STEPS, BINS)
+
+    def hear(self, samples: torch.Tensor) -> torch.Tensor:
+        """[samples]: a whole number of fine steps. Shape of the result: 2 x fine steps x BINS."""
+        sound = torch.cat([self.heard, samples])
+        self.heard = sound[len(samples):]
+        both = sound[self.hop:].unfold(0, len(self.heard), self.hop) @ self.kernels
+        loudness = torch.hypot(both[:, :BINS], both[:, BINS:])
+        loudness, self.level = compress(loudness, self.level)
+        known = torch.cat([self.before, loudness])
+        self.before = known[-ONSET_STEPS:]
+        return torch.stack([loudness, (loudness - known[: len(loudness)]).clamp(min=0)])
+
+
+def compress(magnitudes: torch.Tensor, level: float = 1e-3) -> tuple[torch.Tensor, float]:
+    """Loudness on a logarithmic scale of 0 to 1, relative to the loudest recent sound, of which
+    [level] is what came before. Also returns the new level."""
     fade = 0.5 ** (1 / (10 * FINE_RATE))
     peaks = magnitudes.max(dim=1).values.tolist()
-    level, levels = 1e-3, []
+    levels = []
     for peak in peaks:
         level = max(peak, level * fade, 1e-3)
         levels.append(level)
     relative = magnitudes / torch.tensor(levels)[:, None]
-    return torch.log1p(100 * relative) / math.log(101)
+    return torch.log1p(100 * relative) / math.log(101), level
 
 
 def features(samples: torch.Tensor, rate: int) -> torch.Tensor:
     """Shape: 2 x frames x BINS, the loudness of each note and how much it just rose."""
-    loudness = compress(magnitudes(samples, rate))
+    loudness, _ = compress(magnitudes(samples, rate))
     before = torch.nn.functional.pad(loudness, (0, 0, ONSET_STEPS, 0))[: len(loudness)]
     return torch.stack([loudness, (loudness - before).clamp(min=0)])

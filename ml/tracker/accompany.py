@@ -1,0 +1,98 @@
+"""Lets the orchestra of one recording accompany a soloist from another, exactly as it would go live,
+and writes the result to data/rendered/. Without --alignment nothing is known about how good it is."""
+
+import argparse
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from tracker.data import RATE, ROOT
+from tracker.live import FOLLOWING, Decision, Score, follow_sound, load_models, load_score, read_mono
+from tracker.render import HOP, play
+from tracker.separate import RATE as SOUND_RATE
+from tracker.separate import read_stereo, write
+
+FADE = 0.25
+
+
+def volumes(decisions: list[Decision]) -> np.ndarray:
+    """Like the app: fades out while the orchestra stands still."""
+    volume, result = 0.0, []
+    for decision in decisions:
+        volume = min(max(volume + (1 if decision.speed > 0.1 else -1) / RATE / FADE, 0.0), 1.0)
+        result.append(volume)
+    return np.array(result)
+
+
+def render(decisions: list[Decision], solo: np.ndarray, orchestra: np.ndarray) -> np.ndarray:
+    """The soloist together with the orchestra, in stereo."""
+    # A decision is about the moment at which its block of sound ends.
+    times = (np.arange(len(decisions)) + 1) / RATE
+    moments = np.arange(0, times[-1], HOP / SOUND_RATE)
+    where = np.interp(moments, times, [d.position for d in decisions]) * SOUND_RATE
+    played = play(orchestra, where)
+    loud = np.interp(np.arange(len(played)) / SOUND_RATE, times, volumes(decisions))
+    length = min(len(solo), len(played))
+    return solo[:length] + played[:length] * loud[:length, None]
+
+
+def truth_at(times: np.ndarray, path: np.ndarray, gap: float = 3.0) -> np.ndarray:
+    """The place in the recording at [times] of the solo; nan where the [path] has a gap, as in different cadenzas."""
+    truth = np.interp(times, path[:, 1], path[:, 0], left=np.nan, right=np.nan)
+    for i in np.flatnonzero((np.diff(path, axis=0) > gap).any(axis=1)):
+        truth[(times > path[i, 1]) & (times < path[i + 1, 1])] = np.nan
+    return truth
+
+
+def judge(decisions: list[Decision], score: Score, truth: np.ndarray) -> str:
+    """[truth]: the right place in the recording for every decision, in seconds, or nan where there is none."""
+    known = ~np.isnan(truth)
+    decisions, truth = [d for d, k in zip(decisions, known) if k], truth[known]
+    position = np.array([d.position for d in decisions])
+    following = np.array([d.state == FOLLOWING for d in decisions])
+    rests = score.resting.numpy()[np.clip((truth * RATE).astype(int), 0, len(score) - 1)]
+    lines = []
+    for name, where in (("piano plays", ~rests), ("piano rests", rests)):
+        ahead = (position - truth)[where]
+        if len(ahead):
+            error = np.abs(ahead)
+            lines.append(f"{name:12} {where.mean():4.0%} of the time: off by {np.median(error):.2f} s, within 0.1 s {(error < 0.1).mean():.0%}, "
+                         f"0.3 s {(error < 0.3).mean():.0%}, 1 s {(error < 1).mean():.0%}; "
+                         f"early {(ahead > 0.3).mean():.0%}, late {(ahead < -0.3).mean():.0%}; following {following[where].mean():.0%}")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("solo", type=Path, help="sound of the soloist")
+    parser.add_argument("concert", type=Path, help="folder with the separated recording that accompanies")
+    parser.add_argument("--start", type=float, default=0.0, help="where the soloist begins, in seconds of the recording")
+    parser.add_argument("--threshold", type=float, default=-50.0)
+    parser.add_argument("--alignment", type=Path, help="seconds of the recording and of the solo that belong together")
+    parser.add_argument("--swap", action="store_true", help="the columns of the alignment are the other way around")
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--threads", type=int, default=2)
+    options = parser.parse_args()
+    torch.set_num_threads(options.threads)
+    models = load_models()
+    score = load_score(options.concert, models)
+    print("The piano rests at", ", ".join(f"{a:.0f}-{b:.0f}" for a, b in score.rests()))
+    print("Cadenzas:", ", ".join(f"{a / RATE:.0f}-{b / RATE:.0f}" for a, b in score.cadenzas) or "none")
+    decisions = follow_sound(score, models, read_mono(options.solo), options.start, options.threshold)
+    print("Steps:", dict(Counter(d.state for d in decisions)))
+    if options.alignment:
+        path = np.loadtxt(options.alignment)[:, ::-1 if options.swap else 1]
+        print(judge(decisions, score, truth_at((np.arange(len(decisions)) + 1) / RATE, path)))
+    log = ROOT / "data" / "rendered" / "concertos" / f"{options.name}.txt"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    np.savetxt(log, [[(i + 1) / RATE, d.position, d.soloist, d.speed, ("leading", "following", "waiting").index(d.state), d.alike, d.level]
+                     for i, d in enumerate(decisions)], "%.3f", header="time, orchestra, soloist, speed, state, alike, level")
+    sound = render(decisions, read_stereo(options.solo), read_stereo(options.concert / "orchestra.wav"))
+    write(log.with_suffix(".wav"), sound / max(1.0, np.abs(sound).max() / 0.98))
+    print(f"Saved {log.with_suffix('.wav')}")
+
+
+if __name__ == "__main__":
+    main()

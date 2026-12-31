@@ -3,7 +3,13 @@ name = "symphora-ml"
 version = "0.1.0"
 description = "Trains the tracker that follows a soloist"
 requires-python = "==3.12.*"
-dependencies = ["numpy", "torch"]
+dependencies = [
+    "bs-roformer-infer==0.1.5",
+    "numpy",
+    "openvino>=2026.5.1",
+    "soundfile>=0.14.0",
+    "torch",
+]
 
 [dependency-groups]
 dev = ["pytest"]
