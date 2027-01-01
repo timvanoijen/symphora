@@ -8,7 +8,7 @@ from tracker import data, dtw
 from tracker.data import HALF, NOTES, RATE, Batch, Pair, Recording
 from tracker.features import FINE_RATE, LOWEST_NOTE, features
 from tracker.model import FASTEST, MODELS, advance, best_place, offsets, windows
-from tracker.train import wrong_centres
+from tracker.tracker_training import wrong_centres
 
 SOUND_RATE = 44100
 
@@ -56,7 +56,7 @@ def test_an_example_points_at_the_same_sound():
     """With a recording as its own reference, the right place must hold the very same spectrum."""
     same = recording({"start": 0.0, "end": 99.0})
     random = np.random.default_rng(3)
-    untouched, data._other_sound = data._other_sound, lambda sound, random: sound
+    untouched, data.other_sound = data.other_sound, lambda sound, random: sound
     # A smooth pattern, since live and reference steps do not fall on exactly the same moments.
     time = torch.arange(same.features.shape[1]) / FINE_RATE
     same.features = torch.sin(time[:, None] * torch.linspace(0.5, 2, 100)).expand(2, -1, -1)
@@ -67,7 +67,7 @@ def test_an_example_points_at_the_same_sound():
             step = torch.arange(200)[made.trusted]
             assert (made.live[step] - made.reference[place[step]]).abs().max() < 0.15
     finally:
-        data._other_sound = untouched
+        data.other_sound = untouched
 
 
 def test_windows_are_silent_beyond_the_ends():

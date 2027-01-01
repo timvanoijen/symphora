@@ -9,6 +9,10 @@ from tracker.data import NOTES, PIANO, RATE
 from tracker.evaluate import LEARNED_COSTS
 from tracker.features import FINE_RATE, Ear, features
 from tracker.live import FOLLOWING, LEADING, SOUND_RATE, STEP_SAMPLES, WAITING, Conductor, Follower, Heard, Performance, Score, without_short
+from tracker.kinds.dtw_tempo import DtwTempo
+from tracker.kinds.place_speed import PlaceSpeed
+from tracker.kinds.soft_dtw import SoftDtw
+from tracker.kinds.soft_path import SoftPath
 from tracker.model import Comparing
 from tracker.tempo import Tempo, clues
 
@@ -34,13 +38,24 @@ def blocks(sound: torch.Tensor) -> torch.Tensor:
 
 
 @pytest.fixture(scope="module")
-def models():
+def dtw_tempo():
     torch.manual_seed(0)
-    return Comparing().eval(), Tempo().eval()
+    return DtwTempo(Comparing().eval(), Tempo().eval())
 
 
-def perform(score, models, live, start=0.0):
-    follower, conductor = Follower(score, *models, start * RATE), Conductor(score, start * RATE)
+@pytest.fixture(scope="module", params=["dtw-tempo", "soft-dtw", "place-speed"])
+def model(request):
+    """Every kind of model, untrained."""
+    torch.manual_seed(0)
+    return {
+        "dtw-tempo": lambda: DtwTempo(Comparing().eval(), Tempo().eval()),
+        "soft-dtw": lambda: SoftDtw(SoftPath().eval(), Tempo().eval()),
+        "place-speed": lambda: PlaceSpeed().eval(),
+    }[request.param]()
+
+
+def perform(score, model, live, start=0.0):
+    follower, conductor = Follower(score, model, start * RATE), Conductor(score, start * RATE)
     return [conductor.decide(follower.hear(block)) for block in blocks(live)]
 
 
@@ -52,24 +67,25 @@ def test_sound_in_blocks_gives_the_same_features():
     assert torch.allclose(found, features(sound, SOUND_RATE)[:, 1:], atol=1e-4)
 
 
-def test_live_following_equals_following_afterwards(models):
+def test_live_following_equals_following_afterwards(dtw_tempo):
+    model = dtw_tempo
     reference, live = melody(20), melody(16, speed=1.25)
-    score = Score(reference, models[0])
+    score = Score(reference, model)
     assert not score.resting[:380].any()
-    follower = Follower(score, *models, 0)
+    follower = Follower(score, model, 0)
     seen, places = [], []
-    clues_of = follower._clues
-    follower._clues = lambda sound: seen.append(clues_of(sound)) or seen[-1]
+    clues_of = follower.following.clues
+    follower.following.clues = lambda: seen.append(clues_of()) or seen[-1]
     for block in blocks(live):
         follower.hear(block)
-        places.append(follower.place)
+        places.append(follower.following.place)
     sound = features(live, SOUND_RATE)[:, FINE_RATE // RATE :: FINE_RATE // RATE, PIANO : PIANO + NOTES].permute(1, 0, 2)
     with torch.no_grad():
-        prints = models[0].encode(sound[None])
-    positions = dtw.follow(prints, score.prints[None], torch.tensor([0.0]), LEARNED_COSTS)[0]
+        prints = model.tracker.encode(sound[None])
+    positions = dtw.follow(prints, score.known.prints[None], torch.tensor([0.0]), LEARNED_COSTS)[0]
     # Afterwards, the first step does not move yet.
     assert torch.allclose(torch.tensor(places)[10:], positions[10:], atol=0.05)
-    whole = clues(sound, score.sound, prints[0], score.prints, positions)
+    whole = clues(sound, score.sound, prints[0], score.known.prints, positions)
     # From when the memory of four seconds is filled.
     wrong = (torch.cat(seen)[100:] - whole[100:]).abs() > 0.02
     # A place that lies exactly between two steps may be rounded either way.
@@ -81,17 +97,17 @@ def test_short_silences_are_no_rests():
     assert without_short(flags, 2).tolist() == [True, True, False, False, False, False, True, True, True]
 
 
-def test_the_rests_of_the_piano_are_found(models):
-    score = Score(torch.cat([silence(5), melody(5), silence(4), melody(3)]), models[0])
+def test_the_rests_of_the_piano_are_found(model):
+    score = Score(torch.cat([silence(5), melody(5), silence(4), melody(3)]), model)
     (a, b), (c, d) = score.rests()
     assert a == 0 and abs(b - 5) <= 0.1 and abs(c - 10) < 0.7 and abs(d - 14) <= 0.1
 
 
 @pytest.mark.parametrize("wait", [2.0, 5.0, 9.0])
-def test_the_orchestra_leads_in_a_rest_and_meets_an_early_or_late_entry(models, wait):
+def test_the_orchestra_leads_in_a_rest_and_meets_an_early_or_late_entry(model, wait):
     tune = melody(8)
-    score = Score(torch.cat([silence(5), tune]), models[0])
-    done = perform(score, models, torch.cat([silence(wait), tune]))
+    score = Score(torch.cat([silence(5), tune]), model)
+    done = perform(score, model, torch.cat([silence(wait), tune]))
     assert done[RATE].state == LEADING and done[RATE].speed > 0.9
     if wait > 6:
         # Nobody came in: the orchestra stands still just after the expected entry.
@@ -101,40 +117,40 @@ def test_the_orchestra_leads_in_a_rest_and_meets_an_early_or_late_entry(models, 
     assert after.state == FOLLOWING and abs(after.position - 9) < 0.3
 
 
-def test_the_orchestra_waits_for_a_soloist_who_stops(models):
+def test_the_orchestra_waits_for_a_soloist_who_stops(model):
     tune = melody(12)
-    score = Score(tune, models[0])
+    score = Score(tune, model)
     middle = 6 * SOUND_RATE
-    done = perform(score, models, torch.cat([tune[:middle], silence(6), tune[middle:]]))
+    done = perform(score, model, torch.cat([tune[:middle], silence(6), tune[middle:]]))
     stopped = done[int(11.5 * RATE)]
     assert stopped.state == WAITING and stopped.speed == 0 and stopped.position < 8
     assert abs(done[int(16 * RATE)].position - 10) < 0.3
 
 
-def test_at_the_start_the_orchestra_waits_for_the_soloist(models):
+def test_at_the_start_the_orchestra_waits_for_the_soloist(model):
     tune = melody(10)
-    done = perform(Score(tune, models[0]), models, torch.cat([silence(3), tune[3 * SOUND_RATE :]]), start=3.0)
+    done = perform(Score(tune, model), model, torch.cat([silence(3), tune[3 * SOUND_RATE :]]), start=3.0)
     assert done[50].state == WAITING and done[50].position == 3
     assert abs(done[-1].position - 10) < 0.4
 
 
-def test_a_large_error_is_jumped_over(models):
-    score = Score(melody(30), models[0])
+def test_a_large_error_is_jumped_over(model):
+    score = Score(melody(30), model)
     conductor = Conductor(score, 0)
     for _ in range(12):
         decision = conductor.decide(Heard(200.0, 1.0, True, 100, 1.0, -20.0))
     assert abs(decision.position * RATE - 200) < 5
 
 
-def test_after_a_cadenza_of_their_own_the_orchestra_comes_in(models):
+def test_after_a_cadenza_of_their_own_the_orchestra_comes_in(model):
     """The recording has a cadenza of 18 seconds; this soloist plays something else of 25 seconds."""
     hum = 0.1 * torch.sin(2 * np.pi * 220 * torch.arange(5 * SOUND_RATE) / SOUND_RATE)
     piano = torch.cat([melody(3), silence(2), melody(18), silence(6)])
     orchestra = torch.cat([hum, silence(18), hum, silence(1)])
-    score = Score(piano, models[0], orchestra)
+    score = Score(piano, model, orchestra)
     [(a, b)] = score.cadenzas
     assert abs(a / RATE - 5) < 0.3 and abs(b / RATE - 23) < 0.3
-    performance = Performance(score, models, 0.0)
+    performance = Performance(score, model, 0.0)
     # Untrained fingerprints find everything alike.
     performance.likeness = 0.0
     hear = performance.follower.hear
@@ -145,9 +161,9 @@ def test_after_a_cadenza_of_their_own_the_orchestra_comes_in(models):
     assert done[-1].state == LEADING and 23 <= done[-1].position < 26
 
 
-def test_the_orchestra_can_be_cued_by_hand(models):
-    score = Score(torch.cat([melody(20), silence(5)]), models[0])
-    performance = Performance(score, models, 0.0)
+def test_the_orchestra_can_be_cued_by_hand(model):
+    score = Score(torch.cat([melody(20), silence(5)]), model)
+    performance = Performance(score, model, 0.0)
     for block in blocks(melody(4)):
         performance.play(block)
     performance.cue()

@@ -4,24 +4,18 @@ At every live step the model gets clues about the tempo, all from the past of th
 the reference around the position that DTW found. It answers with a correction of that position, and
 with the speed over the next half second: that is what the orchestra has to play.
 
-Run as a program, it trains such a model. Give every piece with the tracker whose fingerprints DTW
-uses there, as piece=tracker. Take a tracker that was not trained on that piece, so that DTW makes the
-same mistakes as on unknown music."""
+It is trained by [tracker.train], on recordings followed by a tracker that never heard that piece, so
+that DTW makes the same mistakes as on unknown music."""
 
-import argparse
-import time
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch import nn
 
-from tracker import dtw
-from tracker.controller import CHOSEN, conduct, roughness
-from tracker.data import HALF, MOST_TRANSPOSED, RATE, ROOT, Pair, _other_sound, load_piece, smooth_noise, take
+from tracker.data import HALF, MOST_TRANSPOSED, RATE, Pair, other_sound, pick, smooth_noise, take
 from tracker.dtw import speed_of
-from tracker.evaluate import LEAD, LEARNED_COSTS, average, concert, load, measure
+from tracker.evaluate import LEAD
 
 AHEAD = RATE // 2
 """The speed to predict is the average over this many coming steps."""
@@ -117,14 +111,14 @@ def warped(pair: Pair, random: np.random.Generator):
     live = take(pair.live, times, transposed)
     reference = take(pair.reference, origin + np.arange(reference_steps) / RATE * reference_tempo, transposed)
     truth = (pair.position(times) - origin) / reference_tempo * RATE
-    return _other_sound(live, random)[None], _other_sound(reference, random)[None], truth, pair.trusted(times)
+    return other_sound(live, random)[None], other_sound(reference, random)[None], truth, pair.trusted(times)
 
 
 @torch.no_grad()
-def listen(tracker, live, reference, start: float):
-    """Live DTW on one recording: its positions, not corrected for the delay, and the clues."""
-    prints = tracker.fingerprints(tracker.prepare(live, reference))
-    positions = dtw.follow(*prints, torch.tensor([start]).float(), LEARNED_COSTS)[0]
+def listen(model, live, reference, start: float):
+    """One whole recording, with a model whose [path] finds the places: those, and the clues."""
+    prints = model.prints(live), model.prints(reference)
+    positions = model.path(*prints, start)
     return positions, clues(live[0], reference[0], prints[0][0], prints[1][0], positions)
 
 
@@ -135,9 +129,9 @@ def coming_speed(truth: np.ndarray) -> np.ndarray:
     return (truth[later] - truth) / np.maximum(later - now, 1)
 
 
-def study(tracker, live, reference, truth, trusted) -> dict:
+def study(model, live, reference, truth, trusted) -> dict:
     """Everything about one recording that training and testing need."""
-    positions, seen = listen(tracker, live, reference, truth[0])
+    positions, seen = listen(model, live, reference, truth[0])
     trusted = trusted.copy()
     trusted[-AHEAD:] = False
     return {
@@ -153,9 +147,10 @@ def refine(model: Tempo, positions: torch.Tensor, seen: torch.Tensor):
     return positions + correction[0] * RATE, log_speed[0].exp()
 
 
-def train(model: Tempo, studied: list[dict], updates: int, seed: int, length: int = 400, size: int = 16):
+def train(model: Tempo, studied: list[list[dict]], updates: int, seed: int, length: int = 400, size: int = 16):
+    """[studied]: for every kind of training data some recordings. Each kind is used equally often."""
     random = np.random.default_rng(seed)
-    some = torch.cat([one["clues"][::20].float() for one in studied])[:, model.chosen]
+    some = torch.cat([one["clues"][::20].float() for kind in studied for one in kind])[:, model.chosen]
     model.middle.copy_(some.mean(0))
     model.spread.copy_(some.std(0) + 1e-2)
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-2)
@@ -163,7 +158,7 @@ def train(model: Tempo, studied: list[dict], updates: int, seed: int, length: in
     for update in range(1, updates + 1):
         parts = []
         for _ in range(size):
-            one = studied[random.integers(len(studied))]
+            one = pick(studied, random)
             first = random.integers(len(one["positions"]) - length)
             parts.append([one[k][first : first + length].float() for k in ("clues", "positions", "truth", "speed", "trusted")])
         seen, positions, truth, speed, counts = (torch.stack(part) for part in zip(*parts))
@@ -187,78 +182,3 @@ def load_tempo(path: Path) -> Tempo:
     model = Tempo(saved["uses"])
     model.load_state_dict(saved["weights"])
     return model.eval()
-
-
-def report(name: str, studied: list[dict], estimate, settings):
-    """How good the estimated speed is, and how well the orchestra that uses it stays with the soloist."""
-    results = []
-    for one in studied:
-        positions, speeds = estimate(one)
-        orchestra, played = conduct(positions[None], speeds[None], settings)
-        wrong = (speeds.clamp(0.2, 5).log() - one["speed"]).abs()[one["trusted"]]
-        results.append(measure(orchestra[0].numpy(), one["truth"].numpy(), one["trusted"].numpy())
-                       | {"speed": float(wrong.median()), "roughness": float(roughness(played[0]))})
-    mean = average(results)
-    print(f"{name:12} speed off by {mean['speed']:.1%}; orchestra off by {mean['median']:.3f} s, within 100 ms "
-          f"{mean['within_100ms']:.0%}, within 300 ms {mean['within_300ms']:.0%}, roughness {mean['roughness']:.2f}")
-
-
-def without_learning(one: dict):
-    positions = one["positions"][None]
-    return dtw.on_time(positions)[0], speed_of(positions)[0]
-
-
-def study_some(text: str, share: int, shares: int, seed: int | None) -> list[dict]:
-    """Every [shares]th pair for an argument like piece=tracker; with a [seed] also a warped version of each."""
-    torch.set_num_threads(1)
-    piece, name = text.split("=")
-    tracker, _ = load(ROOT / "data" / "models" / f"{name}.pt")
-    recordings = load_piece(piece)
-    pairs = [Pair(a, b) for a in recordings for b in recordings if a is not b]
-    studied = []
-    for i in range(share, len(pairs), shares):
-        studied.append(study(tracker, *concert(pairs[i])))
-        if seed is not None:
-            # A seed per pair, so that the result does not depend on how the work is divided.
-            studied.append(study(tracker, *warped(pairs[i], np.random.default_rng([seed, i]))))
-    return studied
-
-
-def study_all(workers: ProcessPoolExecutor, texts: list[str], shares: int, seed: int | None = None) -> list[list[dict]]:
-    """For every text all its recordings, always in the same order for the same number of [shares]."""
-    parts = [[workers.submit(study_some, text, i, shares, seed) for i in range(shares)] for text in texts]
-    return [[one for part in of_text for one in part.result()] for of_text in parts]
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("learn", nargs="+", help="piece=tracker")
-    parser.add_argument("--test", nargs="*", default=[], help="piece=tracker, for pieces that are not trained on")
-    parser.add_argument("--name", required=True)
-    parser.add_argument("--uses", nargs="*", choices=CLUES, default=list(CLUES))
-    parser.add_argument("--updates", type=int, default=250)
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--threads", type=int, default=4)
-    options = parser.parse_args()
-    torch.set_num_threads(options.threads)
-    torch.manual_seed(options.seed)
-    began, shares = time.time(), 4
-    with ProcessPoolExecutor(options.threads) as workers:
-        learned = study_all(workers, options.learn, shares, options.seed)
-        tests = study_all(workers, options.test, shares)
-    studied = [one for of_text in learned for one in of_text]
-    print(f"{len(studied) + sum(map(len, tests))} recordings followed in {time.time() - began:.0f} s", flush=True)
-    model = Tempo(options.uses)
-    train(model, studied, options.updates, options.seed)
-    path = ROOT / "data" / "models" / f"{options.name}.pt"
-    torch.save({"weights": model.state_dict(), "uses": model.uses, "options": vars(options)}, path)
-    print(f"Saved {path} after {time.time() - began:.0f} s", flush=True)
-    model.eval()
-    for text, followed in zip(options.test, tests):
-        print(text)
-        report("  DTW only", followed, without_learning, CHOSEN["dtw"])
-        report("  with tempo", followed, lambda one: refine(model, one["positions"], one["clues"]), CHOSEN["tempo"])
-
-
-if __name__ == "__main__":
-    main()

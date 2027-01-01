@@ -18,21 +18,15 @@ import numpy as np
 import soundfile
 import torch
 
-from tracker.controller import CHOSEN, FASTEST, MOST_CHANGE, PATIENCE
-from tracker.data import NOTES, PIANO, RATE, ROOT
-from tracker.dtw import FASTEST as FURTHEST
-from tracker.evaluate import LEARNED_COSTS, load
+from tracker import generations
+from tracker.controller import CHOSEN, FASTEST, MOST_CHANGE, PATIENCE, Settings
+from tracker.data import NOTES, PIANO, RATE
 from tracker.features import FINE_RATE, Ear, features
-from tracker.dtw import speed_of
-from tracker.tempo import AFTER, BEFORE, SPANS, _around, _slopes, load_tempo
 from tracker.tuning import CERTAIN, Tuning, difference, tuning_of
 from tracker.tuning import SIZE as TUNING_SIZE
 
 SOUND_RATE = 44100
 STEP_SAMPLES = SOUND_RATE // RATE
-
-TRACKER = ROOT / "data" / "models" / "two-pieces-0.pt"
-TEMPO = ROOT / "data" / "models" / "tempo-two-pieces.pt"
 
 REST = RATE
 """Silence of at least this many steps is a rest; shorter ones belong to the playing."""
@@ -47,12 +41,6 @@ Not simply silent, as separating leaves traces of the piano. The two known caden
 other solos of those concertos at most -18."""
 STRANGE = 0.55
 """A cadenza that is less like that of the recording than this is another one."""
-
-# What a step costs in DTW when at least one side is silent. Different sounds cost about 1.
-SILENT_REFERENCE = 1.0
-SILENT_SOLOIST = 0.5
-MOVING_IN_REST = 0.01
-
 
 def loudness(sound: torch.Tensor) -> torch.Tensor:
     """Decibels below full scale of every step: of the STEP_SAMPLES samples before it."""
@@ -84,19 +72,19 @@ def rests_of(part: torch.Tensor, shortest: int) -> np.ndarray:
 class Score:
     """What the follower knows about the piano part: its sound, and where it rests."""
 
-    def __init__(self, piano: torch.Tensor, tracker, orchestra: torch.Tensor | None = None):
+    def __init__(self, piano: torch.Tensor, model, orchestra: torch.Tensor | None = None):
         resting = rests_of(piano, REST)
         steps = len(resting)
         self.tuning = tuning_of(piano, SOUND_RATE).cents
         self.resting = torch.from_numpy(resting)
-        found = features(piano, SOUND_RATE)[:, :: FINE_RATE // RATE, PIANO : PIANO + NOTES]
-        found = torch.nn.functional.pad(found, (0, 0, 0, max(0, steps - found.shape[1])))[:, :steps]
-        self.sound = (found.permute(1, 0, 2) * ~self.resting[:, None, None]).float()
-        with torch.no_grad():
-            self.prints = tracker.encode(self.sound[None])[0]
-        struck = self.sound[:, 1]
-        self.strength = struck.mean(dim=1)
-        self.struck = torch.nn.functional.normalize(struck, dim=-1, eps=0.1)
+        finer = model.finer
+        found = features(piano, SOUND_RATE)[:, :, PIANO : PIANO + NOTES]
+        # As [tracker.data.take]: the tiny extra keeps 0.29 * 100 from becoming frame 28.
+        moments = torch.from_numpy(np.floor(np.arange(steps * finer) * FINE_RATE / RATE / finer + 1e-6).astype(np.int64))
+        sound = found[:, moments.clamp(max=found.shape[1] - 1)] * (moments < found.shape[1])[:, None]
+        sound = (sound.permute(1, 0, 2) * ~self.resting.repeat_interleave(finer)[:, None, None]).float()
+        self.sound = sound
+        self.known = model.know(sound, self.resting)
         # For every step: where the current or next rest begins, and where the last one ended.
         self.next_rest, self.entry = np.full(steps, steps), np.zeros(steps, int)
         for i in range(steps - 1, -1, -1):
@@ -138,104 +126,45 @@ class Heard:
 
 
 class Follower:
-    """Live DTW with rests, and the tempo model on top of it, one step at a time."""
+    """Hears the soloist step by step, notices silence, and lets a model of any kind do the following."""
 
-    def __init__(self, score: Score, tracker, tempo, start: float, threshold: float = -50.0):
-        self.score, self.tracker, self.tempo = score, tracker, tempo
+    def __init__(self, score: Score, model, start: float, threshold: float = -50.0):
+        self.score = score
         self.threshold = threshold
         """Live sound softer than this many decibels counts as silence."""
-        places = torch.arange(len(score))
-        self.total = torch.where((places - start).abs() <= 2 * RATE, 0.0, torch.inf)
-        easy = score.resting
-        self.waiting = torch.where(easy, MOVING_IN_REST, LEARNED_COSTS.waiting)
-        self.hurrying = torch.where(easy, MOVING_IN_REST, LEARNED_COSTS.hurrying)
         self.ear = Ear(SOUND_RATE)
-        self.lately = torch.zeros(tracker.context, 64)
         self.silent = REST
         self.since = 0
-        self.place = start
-        self._forget(start)
+        self.following = model.begin(score.known, start)
 
     def expect(self, place: float):
         """The music goes on at [place], whatever was heard before."""
-        places = torch.arange(len(self.score))
-        self.total = torch.where((places - place).abs() <= RATE, 0.0, torch.inf)
-        self.place = place
         self.silent = max(self.silent, REST)
-        self._forget(place)
+        self.following.expect(place)
 
-    def _forget(self, place: float):
-        """A fresh start of the tempo at [place], as if everything before went at normal speed."""
-        history = SPANS[-1] + 1
-        self.positions = place - torch.arange(history, 0, -1).float()
-        self.alike = torch.zeros(history, len(self.score))
-        self.memory = None
-
-    @torch.no_grad()
     def hear(self, samples: torch.Tensor) -> Heard:
         """[samples]: the next STEP_SAMPLES samples, mono."""
+        following = self.following
         level = float(10 * torch.log10(samples.square().mean() + 1e-10))
         sound = self.ear.hear(samples)[:, -1, PIANO : PIANO + NOTES]
-        audible = level > self.threshold
         was_playing = self.silent < REST
-        self.silent = 0 if audible else self.silent + 1
+        self.silent = 0 if level > self.threshold else self.silent + 1
         playing = self.silent < REST
         self.since = self.since + 1 if playing else 0
-        sound = sound * playing
-        self.lately = torch.cat([self.lately[1:], self.tracker.listen(sound.reshape(1, -1))])
-        print_now = torch.nn.functional.normalize(self.tracker.remember(self.lately.T[None])[0, :, 0], dim=0, eps=1e-3)
-        alike = self.score.prints @ print_now
+        following.listen(sound * playing)
 
         # A soloist who stops in the middle of a passage: stay there.
-        here = min(max(round(self.place), 0), len(self.score) - 1)
+        here = min(max(round(following.place), 0), len(self.score) - 1)
         stopped = not playing and not self.score.resting[here] \
             and self.score.next_rest[here] - here > 1.5 * RATE and here - self.score.entry[here] > RATE // 2
         if not stopped:
-            self._move(alike, playing)
+            following.move(playing)
         if playing and not was_playing:
-            self._forget(self.place)
+            following.enter()
         if not playing:
-            return Heard(self.place, 1.0, False, 0, 0.0, level)
-
-        self.positions = torch.cat([self.positions[1:], torch.tensor([self.place])])
-        self.alike = torch.cat([self.alike[1:], alike[None]])
-        correction, log_speed, self.memory = self.tempo(self._clues(sound)[None], self.memory)
-        fit = float(alike[min(round(self.place), len(alike) - 1)])
-        return Heard(self.place + correction.item() * RATE, float(log_speed.exp()), True, self.since, fit, level)
-
-    def _move(self, alike: torch.Tensor, playing: bool):
-        resting = self.score.resting
-        if playing:
-            cost = torch.where(resting, SILENT_REFERENCE, 1 - alike)
-        else:
-            cost = torch.where(resting, 0.0, SILENT_SOLOIST)
-        best = self.total + self.waiting
-        for moved in range(1, FURTHEST + 1):
-            before = torch.nn.functional.pad(self.total, (moved, 0), value=torch.inf)[: len(cost)]
-            best = torch.minimum(best, before + (moved - 1) * self.hurrying)
-        total = best + cost
-        self.total = total - total.min()
-        # Between steps: weigh the close neighbours of the best place.
-        near = self.total.argmin() + torch.arange(-2, 3)
-        near = near[(near >= 0) & (near < len(cost))]
-        weights = (-5 * self.total[near]).softmax(dim=0)
-        self.place = float((weights * near).sum())
-
-    def _clues(self, sound: torch.Tensor) -> torch.Tensor:
-        """The last row of [tempo.clues]."""
-        positions, now = self.positions, self.positions[-1:]
-        moved = (positions[-1:] - positions[-2:-1]).clamp(0, 3) - 1
-        path = [moved] + [speed_of(positions[None], s)[0, -1:].clamp(0.2, 5).log() for s in (0.5, 1, 2, 4)]
-        struck = sound[1]
-        unit = torch.nn.functional.normalize(struck, dim=0, eps=0.1)
-        return torch.cat([
-            torch.stack(path, -1),
-            _around(self.alike[-1:], now, BEFORE, BEFORE),
-            struck.mean().reshape(1, 1),
-            _around(self.score.strength[None], now, BEFORE, AFTER),
-            _around((self.score.struck @ unit)[None], now, BEFORE, BEFORE),
-            _slopes(self.alike, positions, first=len(positions) - 1),
-        ], dim=1)
+            return Heard(following.place, 1.0, False, 0, 0.0, level)
+        place, speed, alike = following.judge()
+        return Heard(place, speed, True, self.since, alike, level)
 
 
 SURE_OF_TUNING = 4.0
@@ -270,14 +199,13 @@ class Decision:
 class Conductor:
     """Decides where the orchestra plays and how fast. While following it works like [conduct]."""
 
-    def __init__(self, score: Score, start: float):
-        self.score = score
+    def __init__(self, score: Score, start: float, settings: Settings = CHOSEN["tempo"]):
+        self.score, self.settings = score, settings
         self.orchestra = start
         self.speed = 0.0
         self.smooth = 1.0
         self.errors = [0.0] * PATIENCE
         self.far = 0
-        self.settings = CHOSEN["tempo"]
         self.state = WAITING
 
     def jump(self, place: float):
@@ -334,15 +262,15 @@ class Conductor:
 class Performance:
     """A soloist and an orchestra, from [start] seconds in the recording."""
 
-    def __init__(self, score: Score, models, start: float, threshold: float = -50.0, tuning: float | None = None):
+    def __init__(self, score: Score, model, start: float, threshold: float = -50.0, tuning: float | None = None):
         """[tuning]: that of the soloist in cents, if known before."""
-        self.score, self.models = score, models
+        self.score = score
         self.known_tuning = tuning
         self.tuning = Tuning(SOUND_RATE)
         self.unmeasured = []
         self.measured = 0.0
-        self.follower = Follower(score, *models, start * RATE, threshold)
-        self.conductor = Conductor(score, start * RATE)
+        self.follower = Follower(score, model, start * RATE, threshold)
+        self.conductor = Conductor(score, start * RATE, model.control)
         self.likeness = 1.0
 
     def play(self, samples: torch.Tensor) -> Decision:
@@ -391,26 +319,22 @@ class Performance:
         self.likeness = 1.0
 
 
-def load_models(tracker: Path = TRACKER, tempo: Path = TEMPO):
-    return load(tracker)[0], load_tempo(tempo)
-
-
 def read_mono(path: Path) -> torch.Tensor:
     sound, rate = soundfile.read(path, dtype="float32", always_2d=True)
     assert rate == SOUND_RATE, f"{path} has {rate} samples per second"
     return torch.from_numpy(sound.mean(axis=1))
 
 
-def load_score(concert: Path, models) -> Score:
+def load_score(concert: Path, model) -> Score:
     """From the folder of a separated recording, or any file in it."""
     concert = concert.parent if concert.is_file() else concert
-    return Score(read_mono(concert / "piano.wav"), models[0], read_mono(concert / "orchestra.wav"))
+    return Score(read_mono(concert / "piano.wav"), model, read_mono(concert / "orchestra.wav"))
 
 
-def follow_sound(score: Score, models, live: torch.Tensor, start: float = 0.0, threshold: float = -50.0,
+def follow_sound(score: Score, model, live: torch.Tensor, start: float = 0.0, threshold: float = -50.0,
                  tuning: float | None = None) -> list[Decision]:
     """Exactly what would happen live, as fast as the computer can. [start] in seconds."""
-    performance = Performance(score, models, start, threshold, tuning)
+    performance = Performance(score, model, start, threshold, tuning)
     blocks = live[: len(live) // STEP_SAMPLES * STEP_SAMPLES].reshape(-1, STEP_SAMPLES)
     return [performance.play(block) for block in blocks]
 
@@ -420,8 +344,8 @@ def main():
     parser.add_argument("concert", type=Path, help="folder with the separated recording that accompanies")
     options = parser.parse_args()
     torch.set_num_threads(2)
-    models = load_models()
-    score = load_score(options.concert, models)
+    model = generations.load()
+    score = load_score(options.concert, model)
     say = lambda message: print(json.dumps(message), flush=True)
     say({"ready": True, "rests": score.rests(), "cadenzas": [(a / RATE, b / RATE) for a, b in score.cadenzas], "tuning": score.tuning})
     source = sys.stdin.buffer
@@ -431,7 +355,7 @@ def main():
         if kind == b"c":
             command = json.loads(source.readline())
             if "start" in command:
-                performance = Performance(score, models, command["start"], command["threshold"], command.get("tuning"))
+                performance = Performance(score, model, command["start"], command["threshold"], command.get("tuning"))
             elif "cue" in command:
                 performance.cue()
             elif performance:

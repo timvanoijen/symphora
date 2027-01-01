@@ -10,6 +10,11 @@ import torch
 from tracker.features import BINS, FINE_RATE, LOWEST_NOTE, features, read_wav
 
 ROOT = Path(__file__).resolve().parents[2]
+ANNOTATED = ROOT / "data" / "training" / "annotated"
+"""Several recordings of each piece, with marks in annotations/ that tell which moments belong together."""
+PERTURBED = ROOT / "data" / "training" / "perturbed"
+"""Single recordings, of which [tracker.perturb] makes variants."""
+
 RATE = 20
 """Steps per second of the model."""
 
@@ -67,6 +72,19 @@ class Pair:
         self.x = np.array([live.marks[id] for id in shared])
         self.y = np.array([reference.marks[id] for id in shared])
 
+    @classmethod
+    def of_variants(cls, live, reference):
+        """Two variants of one recording (see [tracker.perturb]), which are known to belong together everywhere."""
+        pair = cls.__new__(cls)
+        pair.live, pair.reference = live, reference
+        pair.x = np.arange(len(live.source)) / 100
+        # Where the reference pauses, one moment of the recording lasts long: its end counts, as the next note is there.
+        rising = reference.source + np.arange(len(reference.source)) * 1e-9
+        pair.y = np.interp(live.source, rising, np.arange(len(rising)) / 100)
+        inside = (live.source >= live.music[0]) & (live.source <= live.music[1])
+        pair.x, pair.y = pair.x[inside], pair.y[inside]
+        return pair
+
     def position(self, time: np.ndarray) -> np.ndarray:
         return np.interp(time, self.x, self.y)
 
@@ -117,12 +135,17 @@ def speeds(position: np.ndarray) -> np.ndarray:
     return (position[after] - position[before]) / (after - before)
 
 
+def random_take(pair: Pair, random: np.random.Generator, steps: int) -> np.ndarray:
+    """Which moments of the live recording are heard, when a random passage is played in another, changing tempo."""
+    tempo = np.exp(random.uniform(-0.3, 0.3) + 0.2 * smooth_noise(random, steps, random.uniform(1, 5)))
+    played = np.cumsum(tempo) / RATE
+    return random.uniform(pair.x[0] - 2, pair.x[-1] - 5) + played
+
+
 def example(pair: Pair, random: np.random.Generator, steps: int, reference_steps: int) -> Batch:
     """A random passage in which both players get a different tempo, key and sound."""
     while True:
-        tempo = np.exp(random.uniform(-0.3, 0.3) + 0.2 * smooth_noise(random, steps, random.uniform(1, 5)))
-        played = np.cumsum(tempo) / RATE
-        time = random.uniform(pair.x[0] - 2, pair.x[-1] - 5) + played
+        time = random_take(pair, random, steps)
         trusted = pair.trusted(time)
         if trusted.mean() > 0.5:
             break
@@ -133,15 +156,15 @@ def example(pair: Pair, random: np.random.Generator, steps: int, reference_steps
     live = take(pair.live, time, transposed)
     reference = take(pair.reference, origin + np.arange(reference_steps) / RATE * reference_tempo, transposed)
     return Batch(
-        _other_sound(live, random),
-        _other_sound(reference, random),
+        other_sound(live, random),
+        other_sound(reference, random),
         torch.from_numpy(position).float(),
         torch.from_numpy(speeds(position)).float(),
         torch.from_numpy(trusted & (position < reference_steps - HALF)),
     )
 
 
-def _other_sound(sound: torch.Tensor, random: np.random.Generator) -> torch.Tensor:
+def other_sound(sound: torch.Tensor, random: np.random.Generator) -> torch.Tensor:
     """As if from another piano, microphone or room: some notes louder, some softer, and some noise."""
     colour = np.interp(np.arange(NOTES), np.linspace(0, NOTES - 1, 7), random.uniform(-0.12, 0.12, 7))
     colour = colour + random.normal(0, 0.03, NOTES)
@@ -149,6 +172,14 @@ def _other_sound(sound: torch.Tensor, random: np.random.Generator) -> torch.Tens
     return (sound * torch.from_numpy(1 + 2 * colour) + noise).clamp(min=0).float()
 
 
-def batch(pairs: list[Pair], random: np.random.Generator, size: int, steps: int, reference_steps: int) -> Batch:
-    examples = [example(pairs[random.integers(len(pairs))], random, steps, reference_steps) for _ in range(size)]
+def pick(nested, random: np.random.Generator) -> Pair:
+    """A pair out of lists of lists: every list gives each of its members the same chance, whatever their size."""
+    while isinstance(nested, list):
+        nested = nested[random.integers(len(nested))]
+    return nested() if callable(nested) else nested
+
+
+def batch(pairs: list, random: np.random.Generator, size: int, steps: int, reference_steps: int) -> Batch:
+    """[pairs]: see [pick]. Instead of a pair there may be a function that makes it."""
+    examples = [example(pick(pairs, random), random, steps, reference_steps) for _ in range(size)]
     return Batch(*(torch.stack([getattr(e, name) for e in examples]) for name in Batch.__dataclass_fields__))

@@ -1,119 +1,102 @@
-"""Trains a tracker and saves it in data/models at every report. The same command again continues where it stopped."""
+"""Trains a new generation of models. Two things are chosen apart from each other:
+
+    --kind        what the model is and how it learns, see [tracker.kinds]
+    --approach    what it learns from:
+        annotated   pairs of pianists who play the same piece, with marks from the annotation tool
+        perturbed   variants of single recordings, which need no marks (see [tracker.perturb])
+        hybrid      both, each half of the time
+
+    python -m tracker.train <name> --kind place-speed --approach hybrid
+
+It trains a tracker on all pieces, and two more that each miss half of the pieces, to test on music that they
+never heard. Then it measures the result. The same command again continues where it stopped. See README.md."""
 
 import argparse
+import subprocess
 import time
-from pathlib import Path
 
-import numpy as np
-import torch
-
-from tracker.data import HALF, RATE, ROOT, Batch, Pair, batch, load_piece, smooth_noise
-from tracker.evaluate import HEADER, Concerts, average, line
-from tracker.model import MODELS, Tracker, advance, loss
-
-STEPS = 400
-REFERENCE_STEPS = 1000
+from tracker import benchmark, generations, kinds, material, perturb
+from tracker.data import ROOT, load_piece
+from tracker.kinds import KINDS
 
 
-def wrong_centres(made: Batch, random: np.random.Generator) -> torch.Tensor:
-    """Windows that wander around the right place, up to three seconds off, moving as they do when following."""
-    size, steps = made.position.shape
-    error = np.stack([
-        random.uniform(-1.5, 1.5) + random.uniform(0, 1.5) * smooth_noise(random, steps, random.uniform(0.5, 5))
-        for _ in range(size)
-    ]) * RATE
-    wanted = made.position + torch.from_numpy(error).float()
-    centres = [wanted[:, 0].round().long()]
-    for step in range(1, steps):
-        centres.append(advance(centres[-1], wanted[:, step]))
-    return torch.stack(centres, 1)
+def version_of_code() -> str:
+    def git(*command):
+        return subprocess.run(["git", *command], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return git("rev-parse", "--short", "HEAD") + (" with changes" if git("status", "--porcelain", "ml/tracker") else "")
 
 
-def own_centres(model: Tracker, made: Batch, random: np.random.Generator) -> torch.Tensor:
-    """Windows where the tracker itself puts them, after a start that is up to 1.5 seconds off.
-
-    Without jumps, because in training the windows of a passage have to follow each other."""
-    error = torch.from_numpy(random.uniform(-1.5, 1.5, len(made.position)) * RATE).float()
-    return model.follow(made.live, made.reference, made.position[:, 0] + error, refind=False)[2]
-
-
-def train(model: Tracker, pairs: list[Pair], checks: list[Pair], options: argparse.Namespace, path: Path, about: dict):
-    updates, every, size = options.updates, options.every, options.size
-    random = np.random.default_rng(options.seed)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=options.rate, weight_decay=1e-2)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=options.rate, total_steps=updates, pct_start=0.1)
-    done, before = 0, 0.0
-    if path.exists():
-        saved = torch.load(path, weights_only=False)
-        if saved["options"] != about["options"] or saved["trained_on"] != about["trained_on"]:
-            raise SystemExit(f"{path} was made with other settings; choose another name")
-        model.load_state_dict(saved["weights"])
-        optimizer.load_state_dict(saved["optimizer"])
-        schedule.load_state_dict(saved["schedule"])
-        random.bit_generator.state = saved["random"]
-        done, before = saved["update"], saved["seconds"]
-        print(f"Continuing after update {done}")
-    concerts = Concerts(checks) if checks else None
-    recent, began = [], time.time() - before
-    for update in range(done + 1, updates + 1):
-        made = batch(pairs, random, size, STEPS, REFERENCE_STEPS)
-        # First windows that are wrong at random; from a third on, half of them as the tracker would place them.
-        own = update > updates / 3 and random.random() < 0.5
-        centres = own_centres(model, made, random) if own else wrong_centres(made, random)
-        value = loss(*model(made, centres), made, centres)
-        optimizer.zero_grad()
-        value.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        optimizer.step()
-        schedule.step()
-        recent.append(value.item())
-        if update % every == 0 or update == updates:
-            print(f"update {update}, {time.time() - began:.0f} s, loss {np.mean(recent):.3f}", flush=True)
-            recent = []
-            path.parent.mkdir(parents=True, exist_ok=True)
-            unfinished = path.with_suffix(".new")
-            torch.save(about | {
-                "weights": model.state_dict(), "optimizer": optimizer.state_dict(), "schedule": schedule.state_dict(),
-                "random": random.bit_generator.state, "update": update, "seconds": time.time() - began,
-            }, unfinished)
-            unfinished.replace(path)
-            if concerts:
-                print(line("   check", average(concerts.measure(model.follow(concerts.live, concerts.reference, concerts.start)[0]))), flush=True)
+def plan(options: argparse.Namespace) -> dict:
+    """The metadata of a new generation."""
+    parts = material.APPROACHES[options.approach]
+    known = set().union(*(material.available(kind) for kind in parts))
+    pieces = sorted(options.pieces or known - set(benchmark.PIECES))
+    for piece in pieces:
+        if piece in benchmark.PIECES:
+            raise SystemExit(f"{piece} is for the benchmark (ml/benchmark.json) and must not be trained on")
+        if piece not in known:
+            raise SystemExit(f"No training data for {piece} with this approach. There are: {', '.join(sorted(known))}")
+    if not pieces:
+        raise SystemExit("There is no training data for this approach")
+    # Two trackers that each miss half of the pieces, so that every piece has one that did not hear it.
+    groups = [pieces[0::2], pieces[1::2]] if len(pieces) > 1 else []
+    trackers = {"tracker.pt": pieces} | {f"without-{i + 1}.pt": [p for p in pieces if p not in group] for i, group in enumerate(groups)}
+    recordings = {}
+    for kind in parts:
+        for piece in [p for p in pieces if p in material.available(kind)]:
+            found = [r.id for r in load_piece(piece)] if kind == "annotated" else [path.stem for path in perturb.sources(piece)]
+            recordings.setdefault(kind, {})[piece] = found
+    return {
+        "name": options.name, "kind": options.kind, "approach": options.approach, "pieces": pieces, "seed": options.seed,
+        "updates": options.updates, "tempo_updates": options.tempo_updates, "variants": options.variants, "perturb_version": perturb.VERSION,
+        "recordings": recordings, "trackers": trackers,
+        "unseen_by": {p: f"without-{i + 1}.pt" for i, group in enumerate(groups) for p in group},
+        "note": options.note,
+    }
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("piece", nargs="+")
-    parser.add_argument("--model", choices=MODELS, default="comparing")
-    parser.add_argument("--name", required=True)
-    parser.add_argument("--only", nargs="*", help="train on these recordings only (parts of ids)")
-    parser.add_argument("--without", nargs="*", default=[], help="keep these recordings out of training")
-    parser.add_argument("--check", help="also report on following this recording while training")
-    parser.add_argument("--updates", type=int, default=1000)
-    parser.add_argument("--rate", type=float, default=2e-3, help="highest learning rate")
-    parser.add_argument("--size", type=int, default=16)
-    parser.add_argument("--every", type=int, default=100)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("name", help="of the new generation, such as 2027-01-hybrid")
+    parser.add_argument("--kind", choices=KINDS, required=True, help="; ".join(f"{name}: {what}" for name, what in KINDS.items()))
+    parser.add_argument("--approach", choices=material.APPROACHES, required=True, help="what to train on")
+    parser.add_argument("--pieces", nargs="*", help="train on these only; otherwise on all except those of the benchmark")
+    parser.add_argument("--variants", type=int, default=perturb.VARIANTS, help="of every recording that is perturbed")
+    parser.add_argument("--updates", type=int, default=600)
+    parser.add_argument("--tempo-updates", type=int, default=250)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--threads", type=int, default=2, help="for each of the three trackers that are trained at the same time")
+    parser.add_argument("--note", default="", help="anything to remember about it")
     options = parser.parse_args()
-    torch.set_num_threads(options.threads)
-    torch.manual_seed(options.seed)
 
-    pairs, checks, used = [], [], []
-    for piece in options.piece:
-        recordings = load_piece(piece)
-        learned = [r for r in recordings if not any(w in r.id for w in options.without)
-                   and (options.only is None or any(o in r.id for o in options.only))]
-        used += [r.id for r in learned]
-        pairs += [Pair(a, b) for a in learned for b in learned if a is not b]
-        checks += [Pair(r, b) for r in recordings if options.check and options.check in r.id for b in learned if b is not r]
-    print(f"{len(used)} recordings, {len(pairs)} pairs")
-    print(HEADER)
-    model = MODELS[options.model]()
-    path = ROOT / "data" / "models" / f"{options.name}.pt"
-    about = {"model": options.model, "trained_on": used, "options": {k: v for k, v in vars(options).items() if k != "threads"}}
-    train(model, pairs, checks, options, path, about)
-    print(f"Saved {path}")
+    made, before = plan(options), generations.read(options.name, "metadata.json")
+    if before.get("finished"):
+        raise SystemExit(f"{options.name} exists already. Choose another name, or delete its folder by hand")
+    if before and any(before.get(key) != made[key] for key in made):
+        changed = [key for key in made if before.get(key) != made[key]]
+        raise SystemExit(f"{options.name} was begun with other settings ({', '.join(changed)}). Choose another name")
+    folder = generations.folder_of(options.name)
+    folder.mkdir(parents=True, exist_ok=True)
+    made |= {"started": before.get("started") or time.strftime("%Y-%m-%d %H:%M"), "code": version_of_code(), "threads": options.threads, "finished": None}
+    generations.write(options.name, "metadata.json", made)
+
+    began = time.time()
+    say = lambda text: print(f"{time.time() - began:5.0f} s  {text}", flush=True)
+    if "perturbed" in material.APPROACHES[options.approach]:
+        say("Making the variants that do not exist yet")
+        for piece in made["pieces"]:
+            if piece in material.available("perturbed"):
+                perturb.make_all(piece, options.variants)
+    say(f"Training {len(made['trackers'])} trackers; progress is in the .log files in {folder}")
+    kinds.kind(options.kind).train(made, say)
+    say("Measuring")
+    scores = benchmark.run(options.name)
+    generations.write(options.name, "metadata.json", made | {"finished": time.strftime("%Y-%m-%d %H:%M"), "seconds": round(time.time() - began)})
+    say("Done")
+    print(benchmark.row("", None))
+    for suite, result in scores["suites"].items():
+        print(benchmark.row("  " + suite, result["average"]))
+    print(f"To use it in the accompanist: python -m tracker.generations use {options.name}")
 
 
 if __name__ == "__main__":

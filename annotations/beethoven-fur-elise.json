@@ -657,7 +657,7 @@
         {
             "id": "imslp90365-pmlp14377-fur-elise-piano",
             "name": "IMSLP90365-PMLP14377-für-elise-PIANO",
-            "audio": "data/converted/beethoven-fur-elise/imslp90365-pmlp14377-fur-elise-piano.wav",
+            "audio": "data/training/annotated/beethoven-fur-elise/imslp90365-pmlp14377-fur-elise-piano.wav",
             "times": {
                 "start": 3.9388304629440656,
                 "end": 148.78302888929613,
@@ -881,7 +881,7 @@
         {
             "id": "imslp292392-pmlp14377-beethoven-fur-elise-woo-59",
             "name": "IMSLP292392-PMLP14377-Beethoven_Für_Elise_WoO_59",
-            "audio": "data/converted/beethoven-fur-elise/imslp292392-pmlp14377-beethoven-fur-elise-woo-59.wav",
+            "audio": "data/training/annotated/beethoven-fur-elise/imslp292392-pmlp14377-beethoven-fur-elise-woo-59.wav",
             "times": {
                 "start": 0.8549267630863342,
                 "end": 205.47819160876776,
@@ -1124,7 +1124,7 @@
         {
             "id": "imslp301712-pmlp14377-output-1-2",
             "name": "IMSLP301712-PMLP14377-Output_1-2",
-            "audio": "data/converted/beethoven-fur-elise/imslp301712-pmlp14377-output-1-2.wav",
+            "audio": "data/training/annotated/beethoven-fur-elise/imslp301712-pmlp14377-output-1-2.wav",
             "times": {
                 "start": 1.1003206010594528,
                 "end": 184.53925650498184,
@@ -1360,7 +1360,7 @@
         {
             "id": "imslp415774-pmlp14377-07-beethoven-fur-elise",
             "name": "IMSLP415774-PMLP14377-07_-_Beethoven_-_Fur_Elise",
-            "audio": "data/converted/beethoven-fur-elise/imslp415774-pmlp14377-07-beethoven-fur-elise.wav",
+            "audio": "data/training/annotated/beethoven-fur-elise/imslp415774-pmlp14377-07-beethoven-fur-elise.wav",
             "times": {
                 "start": 0.2689116670736049,
                 "end": 184.4501316949125,

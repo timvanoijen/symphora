@@ -8,12 +8,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tracker.controller import CHOSEN, conduct
-from tracker.data import RATE, ROOT, Pair, load_piece
-from tracker.dtw import speed_of
-from tracker.evaluate import LEAD, Concerts, fingerprint_dtw, load
+from tracker import generations
+from tracker.controller import conduct
+from tracker.data import ANNOTATED, RATE, ROOT, Pair, load_piece
+from tracker.evaluate import LEAD, concert
 from tracker.features import read_wav
-from tracker.tempo import listen, load_tempo, refine
 
 GRAIN = 2048
 HOP = GRAIN // 2
@@ -65,30 +64,20 @@ def write(path: Path, left: np.ndarray, right: np.ndarray, rate: int):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("piece")
-    parser.add_argument("model", type=Path)
+    parser.add_argument("generation", nargs="?", help="the current one, if none is given")
     parser.add_argument("--live", required=True, help="part of the id of the recording to follow")
     parser.add_argument("--reference", required=True, help="part of the id of the recording that plays along")
-    parser.add_argument("--dtw", action="store_true", help="follow with live DTW on the model's fingerprints")
-    parser.add_argument("--tempo", type=Path, help="as --dtw, with the speed and corrections of this tempo model")
     options = parser.parse_args()
+    name = options.generation or generations.current()
     recordings = load_piece(options.piece)
     live, reference = (next(r for r in recordings if name in r.id) for name in (options.live, options.reference))
     pair = Pair(live, reference)
-    concerts = Concerts([pair])
-    model, _ = load(options.model)
-    sound = concerts.live, concerts.reference, concerts.start
-    if options.tempo:
-        found = refine(load_tempo(options.tempo), *listen(model, concerts.live, concerts.reference, concerts.start[0].item()))
-        positions, speeds = (part[None] for part in found)
-    elif options.dtw:
-        positions = fingerprint_dtw(model, *sound)
-        speeds = speed_of(positions)
-    else:
-        positions, speeds, _ = model.follow(*sound)
-    way = "tempo" if options.tempo else "dtw" if options.dtw else "lstm"
-    orchestra, _ = conduct(positions, speeds, CHOSEN[way])
+    model = generations.load(name)
+    heard, known, truth, _ = concert(pair, model.finer)
+    positions, speeds = model.follow(heard[0], known[0], truth[0])
+    orchestra, _ = conduct(positions[None], speeds[None], model.control)
 
-    folder = ROOT / "data" / "converted" / options.piece
+    folder = ANNOTATED / options.piece
     left, rate = read_wav(folder / f"{live.id}.wav")
     right, other_rate = read_wav(folder / f"{reference.id}.wav")
     assert rate == other_rate
@@ -96,7 +85,7 @@ def main():
     seconds = (orchestra[0].numpy() - LEAD) / RATE + pair.y[0]
     moments = np.arange(0, len(seconds) / RATE, HOP / rate)
     where = np.interp(moments, np.arange(len(seconds)) / RATE, seconds) * rate
-    path = ROOT / "data" / "rendered" / options.piece / f"{live.id[:14]} followed by {reference.id[:14]} ({options.model.stem}, {way}).wav"
+    path = ROOT / "data" / "rendered" / options.piece / f"{live.id[:14]} followed by {reference.id[:14]} ({name}).wav"
     write(path, left, play(right.numpy(), where), rate)
     print(f"Saved {path}")
 

@@ -9,7 +9,8 @@ import numpy as np
 import torch
 
 from tracker.data import RATE, ROOT
-from tracker.live import FOLLOWING, Decision, Score, follow_sound, load_models, load_score, read_mono
+from tracker import generations
+from tracker.live import FOLLOWING, Decision, Score, follow_sound, load_score, read_mono
 from tracker.render import HOP, play
 from tracker.separate import RATE as SOUND_RATE
 from tracker.separate import read_stereo, resample, write
@@ -80,15 +81,15 @@ def main():
     parser.add_argument("--threads", type=int, default=2)
     options = parser.parse_args()
     torch.set_num_threads(options.threads)
-    models = load_models()
-    score = load_score(options.concert, models)
+    model = generations.load()
+    score = load_score(options.concert, model)
     print("The piano rests at", ", ".join(f"{a:.0f}-{b:.0f}" for a, b in score.rests()))
     print("Cadenzas:", ", ".join(f"{a / RATE:.0f}-{b / RATE:.0f}" for a, b in score.cadenzas) or "none")
     live = read_mono(options.solo)
     tuning = tuning_of(live).cents
     cents = 0.0 if options.keep_tuning else difference(tuning, score.tuning)
     print(f"Tuning: soloist {tuning:+.0f} cents, recording {score.tuning:+.0f}; the orchestra is changed by {cents:+.0f}")
-    decisions = follow_sound(score, models, live, options.start, options.threshold, tuning)
+    decisions = follow_sound(score, model, live, options.start, options.threshold, tuning)
     print("Steps:", dict(Counter(d.state for d in decisions)))
     if options.alignment:
         path = np.loadtxt(options.alignment)[:, ::-1 if options.swap else 1]

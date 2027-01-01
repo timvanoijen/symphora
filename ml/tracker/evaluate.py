@@ -17,13 +17,14 @@ PLAIN_COSTS = dtw.Costs(waiting=0.0, hurrying=0.0)
 LEARNED_COSTS = dtw.Costs(waiting=0.15, hurrying=0.15)
 
 
-def concert(pair: Pair):
-    """The live recording from start to end, the whole reference, and the truth in reference steps."""
+def concert(pair: Pair, finer: int = 1):
+    """The live recording from start to end, the whole reference, and the truth in reference steps.
+    The reference has [finer] times as many steps per second, but the truth stays in steps of 1 / RATE s."""
     times = np.arange(pair.x[0], pair.x[-1], 1 / RATE)
     origin = pair.y[0] - LEAD / RATE
     reference_steps = int((pair.y[-1] - origin) * RATE) + 2 * HALF
     live = take(pair.live, times)[None].float()
-    reference = take(pair.reference, origin + np.arange(reference_steps) / RATE)[None].float()
+    reference = take(pair.reference, origin + np.arange(reference_steps * finer) / (RATE * finer))[None].float()
     return live, reference, (pair.position(times) - origin) * RATE, pair.trusted(times)
 
 

@@ -612,7 +612,7 @@
         {
             "id": "imslp72479-pmlp03848-notturnodo-opposth-ligoratti",
             "name": "IMSLP72479-PMLP03848-NotturnoDo-OpPosth_Ligoratti",
-            "audio": "data/converted/chopin-nocturne-nr20-opus-posthume/imslp72479-pmlp03848-notturnodo-opposth-ligoratti.wav",
+            "audio": "data/training/annotated/chopin-nocturne-nr20-opus-posthume/imslp72479-pmlp03848-notturnodo-opposth-ligoratti.wav",
             "times": {
                 "start": 0.6795895988509927,
                 "end": 221.1679784581657,
@@ -821,7 +821,7 @@
         {
             "id": "imslp456434-pmlp03848-chopin-nocturne-nr20-cis-moll-opp",
             "name": "IMSLP456434-PMLP03848-Chopin_Nocturne_Nr20_cis-Moll_OpP",
-            "audio": "data/converted/chopin-nocturne-nr20-opus-posthume/imslp456434-pmlp03848-chopin-nocturne-nr20-cis-moll-opp.wav",
+            "audio": "data/training/annotated/chopin-nocturne-nr20-opus-posthume/imslp456434-pmlp03848-chopin-nocturne-nr20-cis-moll-opp.wav",
             "times": {
                 "start": 2.1593343290305667,
                 "end": 249.6737170255125,
@@ -1091,7 +1091,7 @@
         {
             "id": "imslp479627-pmlp03848-nocturne-b-49-in-c-sharp-minor-aya-higuchi",
             "name": "IMSLP479627-PMLP03848-Nocturne,_B.49_in_C-sharp_minor_Aya_Higuchi",
-            "audio": "data/converted/chopin-nocturne-nr20-opus-posthume/imslp479627-pmlp03848-nocturne-b-49-in-c-sharp-minor-aya-higuchi.wav",
+            "audio": "data/training/annotated/chopin-nocturne-nr20-opus-posthume/imslp479627-pmlp03848-nocturne-b-49-in-c-sharp-minor-aya-higuchi.wav",
             "times": {
                 "start": 0.5789565393403702,
                 "end": 237.99404988958702,
@@ -1349,7 +1349,7 @@
         {
             "id": "imslp479628-pmlp03848-nocturne-b-49-in-c-sharp-minor-diana-hughes",
             "name": "IMSLP479628-PMLP03848-Nocturne,_B.49_in_C-sharp_minor_Diana_Hughes",
-            "audio": "data/converted/chopin-nocturne-nr20-opus-posthume/imslp479628-pmlp03848-nocturne-b-49-in-c-sharp-minor-diana-hughes.wav",
+            "audio": "data/training/annotated/chopin-nocturne-nr20-opus-posthume/imslp479628-pmlp03848-nocturne-b-49-in-c-sharp-minor-diana-hughes.wav",
             "times": {
                 "start": 0.8808557836781598,
                 "end": 226.08238991736033,
@@ -1604,7 +1604,7 @@
         {
             "id": "imslp704821-pmlp3848-05-noturno-n-20-em-do-sustenido-menor-b-49-op-posth",
             "name": "IMSLP704821-PMLP3848-05_-_Noturno_N°_20_em_Dó_sustenido_menor,_B.49,_Op._posth",
-            "audio": "data/converted/chopin-nocturne-nr20-opus-posthume/imslp704821-pmlp3848-05-noturno-n-20-em-do-sustenido-menor-b-49-op-posth.wav",
+            "audio": "data/training/annotated/chopin-nocturne-nr20-opus-posthume/imslp704821-pmlp3848-05-noturno-n-20-em-do-sustenido-menor-b-49-op-posth.wav",
             "times": {
                 "start": 1.9414971495628544,
                 "end": 188.8494376732372,

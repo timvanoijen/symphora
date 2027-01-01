@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from tracker.live import RATE, SOUND_RATE, STEP_SAMPLES, Performance, Score
+from tracker.kinds.dtw_tempo import DtwTempo
 from tracker.model import Comparing
 from tracker.tempo import Tempo
 from tracker.tuning import difference, tuning_of
@@ -26,8 +27,8 @@ def test_the_difference_goes_the_short_way_around():
 
 def test_the_soloists_tuning_becomes_known_while_playing():
     torch.manual_seed(0)
-    models = Comparing().eval(), Tempo().eval()
-    performance = Performance(Score(chords(10, 0), models[0]), models, 0.0)
+    model = DtwTempo(Comparing().eval(), Tempo().eval())
+    performance = Performance(Score(chords(10, 0), model), model, 0.0)
     live = chords(8, 20)
     decisions = [performance.play(b) for b in live[: len(live) // STEP_SAMPLES * STEP_SAMPLES].reshape(-1, STEP_SAMPLES)]
     assert decisions[2 * RATE].tuning == 0

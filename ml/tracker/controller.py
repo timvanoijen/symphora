@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 from tracker.data import RATE
@@ -33,26 +34,29 @@ def conduct(positions: torch.Tensor, speeds: torch.Tensor, settings: Settings):
     """Plays along with a tracker's estimates (pairs x steps), both in reference steps.
 
     Returns where the orchestra is at each step and how fast it plays, using only the past."""
-    shape = torch.broadcast_shapes(torch.as_tensor(settings.kp).shape, positions[:, 0].shape)
-    orchestra = positions[:, 0].expand(shape).clone()
-    speed = torch.ones(shape)
-    smooth = torch.ones(shape)
-    recent = torch.zeros(PATIENCE, *shape)
-    before = torch.zeros(shape)
-    share = 1 / (1 + torch.as_tensor(settings.calm) * RATE)
-    where, how_fast = [], []
+    # In numpy, as torch is fifty times slower at very many very small steps.
+    kp, kd, calm = (np.asarray(value, dtype=np.float32) for value in (settings.kp, settings.kd, settings.calm))
+    positions, speeds = positions.numpy(), speeds.numpy().clip(SLOWEST, FASTEST)
+    shape = np.broadcast_shapes(kp.shape, positions[:, 0].shape)
+    orchestra = np.broadcast_to(positions[:, 0], shape)
+    speed = smooth = np.ones(shape, np.float32)
+    recent = np.zeros((PATIENCE, *shape), np.float32)
+    before = np.zeros(shape, np.float32)
+    share = 1 / (1 + calm * RATE)
+    most = MOST_CHANGE / RATE
+    where = np.empty((positions.shape[1], *shape), np.float32)
+    how_fast = np.empty_like(where)
     for step in range(positions.shape[1]):
-        where.append(orchestra)
-        recent = torch.cat([recent[1:], ((positions[:, step] - orchestra) / RATE)[None].expand(1, *shape)])
-        error = recent.median(dim=0).values
-        smooth = smooth + share * (speeds[:, step].clamp(SLOWEST, FASTEST) - smooth)
-        wanted = smooth + settings.kp * error + settings.kd * (error - before) * RATE
+        where[step] = orchestra
+        recent[step % PATIENCE] = (positions[:, step] - orchestra) / RATE
+        error = np.sort(recent, axis=0)[PATIENCE // 2]
+        smooth = smooth + share * (speeds[:, step] - smooth)
+        wanted = smooth + kp * error + kd * (error - before) * RATE
         before = error
-        most = MOST_CHANGE / RATE
-        speed = (speed + (wanted - speed).clamp(-most, most)).clamp(SLOWEST, FASTEST)
-        how_fast.append(speed)
+        speed = np.minimum(np.maximum(speed + np.minimum(np.maximum(wanted - speed, -most), most), SLOWEST), FASTEST)
+        how_fast[step] = speed
         orchestra = orchestra + speed
-    return torch.stack(where, -1), torch.stack(how_fast, -1)
+    return torch.from_numpy(np.moveaxis(where, 0, -1).copy()), torch.from_numpy(np.moveaxis(how_fast, 0, -1).copy())
 
 
 def roughness(speeds: torch.Tensor) -> torch.Tensor:

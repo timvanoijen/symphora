@@ -1497,7 +1497,7 @@
         {
             "id": "imslp273223-pmlp02259-fantasy-impromptu-opus-66-posthumous",
             "name": "IMSLP273223-PMLP02259-Fantasy_Impromptu_Opus_66,_(Posthumous)",
-            "audio": "data/converted/chopin-fantasie-impromptu/imslp273223-pmlp02259-fantasy-impromptu-opus-66-posthumous.wav",
+            "audio": "data/training/annotated/chopin-fantasie-impromptu/imslp273223-pmlp02259-fantasy-impromptu-opus-66-posthumous.wav",
             "times": {
                 "start": 7.976734188474128,
                 "end": 301.06263617259,
@@ -2001,7 +2001,7 @@
         {
             "id": "imslp428836-pmlp02259-pbf-chopin-fantasy-impromptu-1",
             "name": "IMSLP428836-PMLP02259-PBF_Chopin_-_Fantasy_impromptu_(1)",
-            "audio": "data/converted/chopin-fantasie-impromptu/imslp428836-pmlp02259-pbf-chopin-fantasy-impromptu-1.wav",
+            "audio": "data/training/annotated/chopin-fantasie-impromptu/imslp428836-pmlp02259-pbf-chopin-fantasy-impromptu-1.wav",
             "times": {
                 "end": 287.8030733114303,
                 "start": 0.8953770805532599,
@@ -2526,7 +2526,7 @@
         {
             "id": "imslp473662-pmlp02259-fantasie-impromptu-op-66",
             "name": "IMSLP473662-PMLP02259-Fantasie_Impromptu_Op._66",
-            "audio": "data/converted/chopin-fantasie-impromptu/imslp473662-pmlp02259-fantasie-impromptu-op-66.wav",
+            "audio": "data/training/annotated/chopin-fantasie-impromptu/imslp473662-pmlp02259-fantasie-impromptu-op-66.wav",
             "times": {
                 "end": 314.57190498033344,
                 "start": 1.0390019196514813,
@@ -3076,7 +3076,7 @@
         {
             "id": "imslp516648-pmlp2259-chopin-fantaisie-impromptu-opp66-cis-moll",
             "name": "IMSLP516648-PMLP2259-Chopin_Fantaisie-Impromptu_OpP66_cis-Moll",
-            "audio": "data/converted/chopin-fantasie-impromptu/imslp516648-pmlp2259-chopin-fantaisie-impromptu-opp66-cis-moll.wav",
+            "audio": "data/training/annotated/chopin-fantasie-impromptu/imslp516648-pmlp2259-chopin-fantaisie-impromptu-opp66-cis-moll.wav",
             "times": {
                 "end": 300.1302750819008,
                 "start": 1.0670795313677721,
@@ -3607,7 +3607,7 @@
         {
             "id": "imslp812031-pmlp2259-y2mate-mx-luis-kolodin-plays-chopin-s-fantaisie-impromptu-op-66-128-kbps",
             "name": "IMSLP812031-PMLP2259-Y2mate.mx_-_Luis_Kolodin_plays_Chopin's_Fantaisie-Impromptu_Op._66_(128_kbps)",
-            "audio": "data/converted/chopin-fantasie-impromptu/imslp812031-pmlp2259-y2mate-mx-luis-kolodin-plays-chopin-s-fantaisie-impromptu-op-66-128-kbps.wav",
+            "audio": "data/training/annotated/chopin-fantasie-impromptu/imslp812031-pmlp2259-y2mate-mx-luis-kolodin-plays-chopin-s-fantaisie-impromptu-op-66-128-kbps.wav",
             "times": {
                 "end": 326.3855290972552,
                 "start": 1.3927204100783286,

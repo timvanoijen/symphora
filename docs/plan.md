@@ -195,6 +195,46 @@ Tim was not convinced by the rendered result and suspected that the similarity c
 - Hearing the present tempo as well as the marks tell it would gain far more than was won so far. The marks are straight lines between placed moments, so they say little about tempo within a beat.
 - **[proposal]** Next: train the fingerprints and the tempo together, on more pieces.
 
+### Training data without marks, and other kinds of model (2027-01-01)
+
+**Data** (Tim's idea): make variants of a single recording, with other tempos, pauses, ritenutos, rooms and so on, so that the matching moments are known exactly and nobody has to place marks. `tracker.perturb` does this. A generation is trained on `annotated` pairs, on `perturbed` ones, or on both (`hybrid`), and measured on Für Elise, which is never trained on. See `ml/README.md`.
+
+**Model** (Tim's criticism): learning fingerprints through an LSTM and then using them with DTW is a detour, and the tempo model is too complicated. So `ml` now supports several kinds of model behind one interface. Two new ones are trained directly by following: `soft-dtw`, and `place-speed`, which keeps the likelihood of every place and speed together and needs no tempo model. Speed is relative to the recording, not in BPM: that needs no knowledge of beats, and is what the conductor uses.
+
+Orchestra on Für Elise, averages of two training runs on the same ten Chopin recordings:
+
+| Kind | Data | Typical error | Within 100 ms | Within 300 ms | Within 300 ms, freer soloist |
+|---|---|---|---|---|---|
+| `dtw-tempo` | annotated | 0.070 s | 60% | 91.0% | 83.6% |
+| `dtw-tempo` | perturbed | 0.071 s | 60% | 90.7% | 82.9% |
+| `dtw-tempo` | hybrid | 0.071 s | 61% | 91.6% | 84.5% |
+| `dtw-tempo` | hybrid, with 4 Brahms recordings | 0.069 s | 62% | 92.1% | 84.2% |
+| `soft-dtw` | annotated | 0.062 s | 65% | 93.0% | 82.4% |
+| `soft-dtw` | hybrid | 0.062 s | 62% | 91.3% | 79.9% |
+| `place-speed` | annotated | 0.046 s | 77% | 95.4% | 87.6% |
+| **`place-speed`** | **hybrid** | **0.042 s** | **79%** | **95.9%** | **89.3%** |
+
+- **The kind of model matters much more than the data.** `place-speed` is best in all four runs, also on the training pieces with trackers that never heard them (0.076 s against 0.110 s; the other kinds do that test without a tempo model).
+- `soft-dtw` is more exact than `dtw-tempo` in the typical case, but gets lost more often: with a freer soloist 4% of the time more than 2 s off, against 0.6%.
+- Perturbed data alone is nearly as good as annotated data, tried with `dtw-tempo` only. Hybrid is slightly better for `place-speed`, in both runs; for the other kinds the difference is not clear.
+- `place-speed` changes the orchestra's speed a little less smoothly (roughness 0.44 against 0.40, and 0.56 against 0.48 with a freer soloist). The conductor's settings were chosen for `dtw-tempo`.
+- It takes 1.7 ms for each block of 50 ms with Chopin 2, against 3.7 ms for `dtw-tempo`.
+- One benchmark piece of four recordings is a narrow basis, and design choices for the new kinds were made on the two Chopin pieces.
+
+Whole concerto movements, as they would go live, while the piano plays. `dtw-tempo` is the generation in use then, the other column shows two runs of `place-speed`, hybrid:
+
+| | Within 100 ms: `dtw-tempo` | `place-speed` | Within 300 ms: `dtw-tempo` | `place-speed` |
+|---|---|---|---|---|
+| Mozart 12, orchestra A follows pianist B | 67% | 71%, 70% | 96% | 95%, 95% |
+| Mozart 12, orchestra B follows pianist A | 68% | 70%, 70% | 96% | 97%, 96% |
+| Chopin 2, orchestra follows the soloist of the two-piano recording | 59% | 61%, 62% | 93% | 94%, 95% |
+| Chopin 2, the second piano follows the soloist with orchestra | 57% | 60%, 61% | 93% | 94%, 94% |
+
+- So the gain on concertos is small. The truth is only known to 0.1 s there, which hides part of any gain in exactness.
+- Both kinds are more than a second off for 1 to 5 s per movement, mostly at the same places. In one Mozart version, `place-speed` was 1.4 to 2 s longer off around the end of the cadenza, in both runs.
+- **The accompanist uses `place-speed`, trained on hybrid data** (Tim, 2027-01-01): generation `2027-01-01-place-speed-hybrid-1`.
+- **[proposal]** Next: tune the conductor for it, on the Chopin solo pieces.
+
 ## The accompanist, first version (2026-12-31)
 
 Tim wanted to test the feasibility of the actual use before improving the models further. This brings parts of milestones 4 to 7 forward. `./gradlew :desktop:accompany` opens an app that separates a recording of a concerto, shows and plays the orchestra and the piano, and lets the orchestra follow a microphone or a recording of a pianist.
@@ -236,7 +276,7 @@ Requirements from Tim: load several tracks of one piece easily, mark start and e
 - A mark added in the reference is placed only there; other tracks show a dashed suggestion until it is estimated or placed. A mark added in another track is also placed in the reference, by linear interpolation. Until corrected, that one carries little information.
 - Each track can be flagged as **done**, as a reminder for the annotator. Automatic placement refuses to run while a track is done.
 - The **measure** of a mark is optional. The tracker needs only the correspondence between tracks; measures are for people, and can be filled in later. A standstill is two marks with the same measure.
-- Imported recordings are decoded once to `data/converted/<piece>/<track>.wav`, and times refer to that file. MP3 decoders disagree by tens of milliseconds about where a recording begins, so the Python code must read the same WAV. The original downloads are kept by hand in `data/raw/<piece>/`.
+- Imported recordings are decoded once to `data/training/annotated/<piece>/<track>.wav`, and times refer to that file. MP3 decoders disagree by tens of milliseconds about where a recording begins, so the Python code must read the same WAV. The original downloads are kept by hand in `data/raw/<piece>/`.
 - Annotations are saved after every change to `annotations/<piece>.json`.
 
 ### Training data from automatic marks (Tim, 2026-12-30)

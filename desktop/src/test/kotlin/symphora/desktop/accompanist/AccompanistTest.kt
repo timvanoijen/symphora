@@ -129,7 +129,7 @@ class AccompanistTest {
 
     @Test
     fun `the orchestra leads until the soloist enters and then follows`() {
-        assumeTrue(File(repository, "ml/.venv").exists() && File(repository, "data/models/tempo-two-pieces.pt").exists(), "needs the trained models")
+        assumeTrue(File(repository, "ml/.venv").exists() && File(repository, "data/models/current.txt").exists(), "needs the trained models")
         openConcert()
         waitFor("the tracker", 90) { state.isTrackerReady }
         assertTrue(abs(state.rests.first().endInclusive - 5) < 0.2)
