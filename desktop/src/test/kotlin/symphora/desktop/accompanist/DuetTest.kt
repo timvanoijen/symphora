@@ -31,14 +31,18 @@ class DuetTest {
     }
 
     @Test
-    fun `a waiting orchestra fades out and stays where it is`() {
+    fun `a waiting orchestra holds its notes and does not burst out when the soloist enters`() {
         val pursuit = Pursuit(0.0)
         for (i in 0 until 40) pursuit.next(decision(i * hop, i * hop, 1.0), (i * hop * 1e9).toLong(), 0.0, hop)
         assertEquals(1f, pursuit.volume)
         val stop = decision(40 * hop, 40 * hop, 0.0)
-        for (i in 40 until 90) pursuit.next(stop, (i * hop * 1e9).toLong(), 0.09, hop)
+        for (i in 40 until 83) pursuit.next(stop, (i * hop * 1e9).toLong(), 0.09, hop)
+        assertEquals(0.75f, pursuit.volume, 0.02f)
+        for (i in 83 until 240) pursuit.next(stop, (i * hop * 1e9).toLong(), 0.09, hop)
         assertEquals(0f, pursuit.volume)
         assertTrue(abs(pursuit.position - 40 * hop) < 0.05)
+        for (i in 240 until 261) pursuit.next(decision(i * hop, (i - 200) * hop, 1.0), (i * hop * 1e9).toLong(), 0.0, hop)
+        assertEquals(0.33f, pursuit.volume, 0.03f)
     }
 
     @Test

@@ -1,8 +1,10 @@
 import numpy as np
+import pytest
 import torch
 
 from tracker.controller import CHOSEN, FASTEST, SLOWEST, conduct
 from tracker.dtw import DELAY, on_time, speed_of
+from tracker import stretch
 from tracker.render import HOP, play
 
 RATE = 44100
@@ -36,7 +38,8 @@ def test_the_speed_stays_within_its_limits():
     assert speed.min() >= SLOWEST and speed.max() <= FASTEST
 
 
-def test_stretched_sound_keeps_its_pitch_and_is_on_time():
+@pytest.mark.parametrize("play", [play, stretch.stretch])
+def test_stretched_sound_keeps_its_pitch_and_is_on_time(play):
     time = np.arange(6 * RATE) / RATE
     sound = np.sin(2 * np.pi * 440 * time) * (time > 3)
     where = np.arange(0, 4 * RATE, HOP) * 1.5

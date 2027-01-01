@@ -59,6 +59,45 @@ class AudioTest {
         }
     }
 
+    /** Like [stretch], with the other method, which is meant for long notes. */
+    private fun sustain(samples: ShortArray, blocks: Int, speed: Double, from: Double = 0.0, pitch: Double = 1.0): FloatArray {
+        val sustainer = Sustainer(samples)
+        val block = FloatArray(Sustainer.HOP)
+        return FloatArray(blocks * Sustainer.HOP).also { all ->
+            repeat(blocks) {
+                sustainer.next(from + it * Sustainer.HOP.toDouble() / RATE * speed, speed, block, pitch)
+                block.copyInto(all, it * Sustainer.HOP)
+            }
+        }
+    }
+
+    @Test
+    fun `sustaining at normal speed leaves the sound unchanged`() {
+        val samples = sine(1.0)
+        val output = sustain(samples, 20, 1.0, from = 0.2)
+        for (i in output.indices) assertEquals(samples[i + RATE / 5] / 32768f, output[i], 2e-3f)
+    }
+
+    @Test
+    fun `long notes stay steady at any speed, even standing still`() {
+        for (speed in listOf(0.0, 0.5, 0.8, 1.3)) for (pitch in listOf(1.0, 1.02)) {
+            val output = sustain(sine(4.0), 80, speed, from = 0.5, pitch = pitch).toList()
+            val crossings = output.zipWithNext().count { (a, b) -> a < 0 && b >= 0 }
+            assertEquals(440.0 * pitch, crossings / (output.size.toDouble() / RATE), 2.0, "speed $speed")
+            val peaks = output.chunked(400).filter { it.size == 400 }.map { chunk -> chunk.maxOf { abs(it) } }
+            assertTrue(peaks.min() > 0.33f && peaks.max() < 0.4f, "${peaks.min()} to ${peaks.max()} at speed $speed")
+        }
+    }
+
+    @Test
+    fun `a sustained onset sounds on time`() {
+        val samples = sine(4.0).also { it.fill(0, 0, 2 * RATE) }
+        for (speed in listOf(0.7, 1.25)) {
+            val onset = sustain(samples, 140, speed).indexOfFirst { abs(it) > 0.1f }.toDouble() / RATE
+            assertEquals(2.0 / speed, onset, 0.03, "speed $speed")
+        }
+    }
+
     @Test
     fun `looping returns to the start of the loop`() {
         val course = Course(start = 5.5, end = 100.0, loop = 5.0..6.0, speed = 0.5)

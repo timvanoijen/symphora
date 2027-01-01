@@ -8,7 +8,7 @@ import symphora.desktop.audio.Clip
 import symphora.desktop.audio.Output
 import symphora.desktop.audio.RATE
 import symphora.desktop.audio.Ramp
-import symphora.desktop.audio.Stretcher
+import symphora.desktop.audio.Sustainer
 
 /** Loudness of each part of what is heard, read again for every block. */
 class Loudness(val orchestra: () -> Float, val piano: () -> Float, val soloist: () -> Float)
@@ -21,27 +21,48 @@ class Pursuit(start: Double) {
     var position = start
         private set
 
-    /** 0 while the orchestra waits, 1 while it plays, and in between while fading. */
+    /** How fast [position] moves. */
+    var speed = 0.0
+        private set
+
+    /** 1 while the orchestra plays. While it waits it holds its notes, which slowly die away. */
     var volume = 0f
         private set
 
+    /** True from waiting in the middle of a sound until that sound has come back. */
+    private var held = false
+
     /** Moves on by [seconds] and returns true if there is anything to hear. */
     fun next(decision: Decision?, now: Long, lead: Double, seconds: Double): Boolean {
-        val playing = decision != null && decision.speed > STANDSTILL
-        val step = (seconds / FADE).toFloat()
-        volume = (volume + if (playing) step else -step).coerceIn(0f, 1f)
         if (decision == null) return false
+        val playing = decision.speed > STANDSTILL
+        if (!playing && volume > 0) held = true
+        if (volume == 1f && playing || decision.state == "leading") held = false
         // A decision that is long overdue says nothing about where the soloist is now.
         val age = ((now - decision.time) / 1e9).coerceIn(0.0, 0.5)
         val target = decision.position + decision.speed * (age + lead)
         val error = target - position
-        position = if (abs(error) > JUMP) target else position + seconds * (decision.speed + PULL * error).coerceIn(0.0, 3.0)
+        if (abs(error) > JUMP) {
+            position = target
+            speed = decision.speed
+            held = false
+        } else {
+            speed = (decision.speed + PULL * error).coerceIn(0.0, 3.0)
+            position += seconds * speed
+        }
+        // A held note that has died away must not suddenly be loud again when the soloist enters.
+        val change = if (!playing) -seconds / HOLD else seconds / if (held) SWELL else FADE
+        volume = (volume + change.toFloat()).coerceIn(0f, 1f)
         return volume > 0
     }
 
     private companion object {
         const val STANDSTILL = 0.1
         const val FADE = 0.25
+
+        /** Seconds in which a held note dies away, and in which it comes back from silence. As in accompany.py. */
+        const val HOLD = 4.0
+        const val SWELL = 1.5
         const val JUMP = 1.0
         const val PULL = 3.0
     }
@@ -136,13 +157,13 @@ class Duet(
     }
 
     private fun playOrchestra() {
-        val hop = Stretcher.HOP
+        val hop = Sustainer.HOP
         output.line().use { line ->
             line.open(Output.format, 4 * BLOCKS_BUFFERED * hop)
             line.start()
             val pursuit = Pursuit(start)
-            val strings = Stretcher(orchestra.samples)
-            val keys = Stretcher(piano.samples)
+            val strings = Sustainer(orchestra.samples)
+            val keys = Sustainer(piano.samples)
             val solo = (input as? SoloInput.Recording)?.clip?.samples
             val stringsRamp = Ramp()
             val keysRamp = Ramp()
@@ -167,7 +188,7 @@ class Duet(
                 soloRamp.towards(loudness.soloist())
                 if (audible || before > 0) {
                     for ((stretcher, loud) in listOf(strings to stringsRamp, keys to keysRamp)) {
-                        stretcher.next(pursuit.position, scratch, pitch)
+                        stretcher.next(pursuit.position, pursuit.speed, scratch, pitch)
                         for (i in 0 until hop) mixed[i] += scratch[i] * loud.at(i) * (before + (pursuit.volume - before) * i / hop)
                     }
                 }

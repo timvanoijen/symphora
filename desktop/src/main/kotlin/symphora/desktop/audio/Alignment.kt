@@ -289,11 +289,23 @@ private fun tuning(spectra: Array<FloatArray?>): Double {
 }
 
 /** Fourier transform of [size] samples, a power of two. Safe to use from several threads. */
-private class Fft(private val size: Int) {
+internal class Fft(private val size: Int) {
     private val window = FloatArray(size) { (0.5 - 0.5 * cos(2 * PI * it / size)).toFloat() }
     private val cosines = FloatArray(size / 2) { cos(2 * PI * it / size).toFloat() }
     private val sines = FloatArray(size / 2) { -sin(2 * PI * it / size).toFloat() }
     private val bits = size.countTrailingZeroBits()
+
+    /** Transforms complex numbers in place. */
+    fun transform(re: FloatArray, im: FloatArray) {
+        for (i in 0 until size) {
+            val j = Integer.reverse(i) ushr (32 - bits)
+            if (j > i) {
+                re[i] = re[j].also { re[j] = re[i] }
+                im[i] = im[j].also { im[j] = im[i] }
+            }
+        }
+        combine(re, im)
+    }
 
     fun magnitudes(samples: ShortArray, start: Int): FloatArray {
         val re = FloatArray(size)
@@ -302,6 +314,12 @@ private class Fft(private val size: Int) {
             val at = start + i
             if (at in samples.indices) re[Integer.reverse(i) ushr (32 - bits)] = samples[at] / 32768f * window[i]
         }
+        combine(re, im)
+        return FloatArray(size / 2) { sqrt(re[it] * re[it] + im[it] * im[it]) }
+    }
+
+    /** The transform of numbers that are already in bit-reversed order. */
+    private fun combine(re: FloatArray, im: FloatArray) {
         var half = 1
         while (half < size) {
             val stride = size / (2 * half)
@@ -319,6 +337,5 @@ private class Fft(private val size: Int) {
             }
             half *= 2
         }
-        return FloatArray(size / 2) { sqrt(re[it] * re[it] + im[it] * im[it]) }
     }
 }
