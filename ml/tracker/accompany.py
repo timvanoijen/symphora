@@ -10,20 +10,31 @@ import torch
 
 from tracker.data import RATE, ROOT
 from tracker import generations
-from tracker.live import FOLLOWING, Decision, Score, follow_sound, load_score, read_mono
-from tracker.render import HOP, play
+from tracker.live import FOLLOWING, LEADING, Decision, Score, follow_sound, load_score, read_mono
 from tracker.separate import RATE as SOUND_RATE
 from tracker.separate import read_stereo, resample, write
+from tracker.stretch import HOP, stretch
 from tracker.tuning import difference, tuning_of
 
 FADE = 0.25
+HOLD, SWELL = 4.0, 1.5
+"""Seconds in which a held note dies away, and in which it comes back from silence. As in Duet.kt."""
+JUMP = 1.0
 
 
 def volumes(decisions: list[Decision]) -> np.ndarray:
-    """Like the app: fades out while the orchestra stands still."""
-    volume, result = 0.0, []
+    """Like the app: while the orchestra waits, the note it holds slowly dies away, and it comes back gently."""
+    volume, held, before, result = 0.0, False, None, []
     for decision in decisions:
-        volume = min(max(volume + (1 if decision.speed > 0.1 else -1) / RATE / FADE, 0.0), 1.0)
+        playing = decision.speed > 0.1
+        if not playing and volume > 0:
+            held = True
+        jumped = before is not None and abs(decision.position - before) > JUMP
+        if playing and volume == 1 or decision.state == LEADING or jumped:
+            held = False
+        before = decision.position
+        change = 1 / (SWELL if held else FADE) if playing else -1 / HOLD
+        volume = min(max(volume + change / RATE, 0.0), 1.0)
         result.append(volume)
     return np.array(result)
 
@@ -36,7 +47,7 @@ def render(decisions: list[Decision], solo: np.ndarray, orchestra: np.ndarray, c
     times = (np.arange(len(decisions)) + 1) / RATE
     moments = np.arange(0, times[-1], HOP / SOUND_RATE)
     where = np.interp(moments, times, [d.position for d in decisions]) * SOUND_RATE * ratio
-    played = play(orchestra, where)
+    played = stretch(orchestra, where)
     loud = np.interp(np.arange(len(played)) / SOUND_RATE, times, volumes(decisions))
     length = min(len(solo), len(played))
     return solo[:length] + played[:length] * loud[:length, None]

@@ -49,8 +49,8 @@ def test_separating_in_chunks_leaves_no_seams_and_can_be_continued(tmp_path):
     assert np.abs(piano - mix / 2).max() < 1e-6
 
 
-def test_the_orchestra_is_silent_while_it_waits():
-    decisions = [Decision(min(i, 40) / 20, 1.0 if i < 40 else 0.0, "", 0, 0, 0) for i in range(100)]
+def test_a_waiting_orchestra_holds_its_note_until_it_has_died_away():
+    decisions = [Decision(min(i, 40) / 20, 1.0 if i < 40 else 0.0, "", 0, 0, 0) for i in range(160)]
     orchestra = np.full((10 * RATE, 2), 0.1)
     sound = render(decisions, np.zeros((10 * RATE, 2)), orchestra)
-    assert abs(sound[RATE]).max() > 0.09 and abs(sound[3 * RATE :]).max() < 1e-6
+    assert abs(sound[RATE]).max() > 0.09 and 0.04 < abs(sound[4 * RATE]).max() < 0.06 and abs(sound[round(6.2 * RATE) :]).max() < 1e-6

@@ -61,19 +61,9 @@ class Stretcher(private val samples: ShortArray) {
         return best
     }
 
-    /** The sound between two samples, on a smooth curve through the four around it. */
-    private fun between(position: Double): Float {
-        val index = floor(position).toInt()
-        val part = (position - index).toFloat()
-        val b = sample(index)
-        if (part == 0f) return b
-        val a = sample(index - 1)
-        val c = sample(index + 1)
-        val d = sample(index + 2)
-        return b + 0.5f * part * (c - a + part * (2 * a - 5 * b + 4 * c - d + part * (3 * (b - c) + d - a)))
-    }
+    private fun between(position: Double) = samples.between(position)
 
-    private fun sample(index: Int): Float = if (index in samples.indices) samples[index] / 32768f else 0f
+    private fun sample(index: Int) = samples.sample(index)
 
     companion object {
         const val HOP = 1024
@@ -82,3 +72,18 @@ class Stretcher(private val samples: ShortArray) {
         private val FADE_IN = FloatArray(HOP) { (0.5 - 0.5 * cos(PI * (it + 0.5) / HOP)).toFloat() }
     }
 }
+
+/** The sound between two samples, on a smooth curve through the four around it. */
+internal fun ShortArray.between(position: Double): Float {
+    val index = floor(position).toInt()
+    val part = (position - index).toFloat()
+    val b = sample(index)
+    if (part == 0f) return b
+    val a = sample(index - 1)
+    val c = sample(index + 1)
+    val d = sample(index + 2)
+    return b + 0.5f * part * (c - a + part * (2 * a - 5 * b + 4 * c - d + part * (3 * (b - c) + d - a)))
+}
+
+/** Silence outside the recording. */
+private fun ShortArray.sample(index: Int): Float = if (index in indices) this[index] / 32768f else 0f
