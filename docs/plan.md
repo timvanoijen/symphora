@@ -260,6 +260,7 @@ Whole first movements, exactly as it would go live, while the piano plays:
 - In the two-piano recording, the soloist was split off with the other recording as a guide (`tracker.guided`), as timbre cannot tell two pianos apart. Its Chopin numbers are therefore somewhat flattered.
 - A recorded soloist does not listen to the orchestra. Where the tuttis differ in length, the orchestra waits or jumps at the entry, which would not happen with a real one.
 - **Not tested yet**: a real microphone, with its noise, room and delay, and a soloist who reacts. With loudspeakers the microphone would also hear the orchestra; use headphones for now.
+- **Look** (Tim, 2027-01-01): the first screen had too many buttons and too much blue. Now the piece, the input and the output are menus at the top, each track has its own controls and can be folded, settings are in a side panel that is closed at first, and only the next thing to do stands out. `Look` holds its colours and controls; the annotation tool keeps its own.
 
 ## Annotation tool (first version, 2026-12-29)
 

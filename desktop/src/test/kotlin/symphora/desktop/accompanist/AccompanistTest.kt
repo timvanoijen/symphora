@@ -115,7 +115,7 @@ class AccompanistTest {
     @Test
     fun `a click chooses where to start and listening moves on from there`() {
         openConcert()
-        val x = 260 + 12 + 0.5f * (1400 - 260 - 24)
+        val x = 16 + 190 + 0.5f * (1400 - 190 - 32)
         for (type in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) {
             scene.sendPointerEvent(type, Offset(x, 200f), timeMillis = 1000L + type.hashCode() % 10, button = if (type == PointerEventType.Move) null else PointerButton.Primary)
             frame()
@@ -136,8 +136,8 @@ class AccompanistTest {
             scene.sendPointerEvent(type, Offset(x, SLIDER_Y), timeMillis = clock / 1_000_000, button = button)
             frame()
         }
-        send(PointerEventType.Move, SLIDER_MIDDLE + 20)
-        send(PointerEventType.Press, SLIDER_MIDDLE + 20, PointerButton.Primary)
+        send(PointerEventType.Move, SLIDER_MIDDLE + 15)
+        send(PointerEventType.Press, SLIDER_MIDDLE + 15, PointerButton.Primary)
         assertTrue(state.volumeOf(Part.ORCHESTRA) in 0.6f..0.8f, "${state.volumeOf(Part.ORCHESTRA)}")
         send(PointerEventType.Move, SLIDER_MIDDLE)
         assertEquals(0.5f, state.volumeOf(Part.ORCHESTRA), 0.05f)
@@ -148,6 +148,69 @@ class AccompanistTest {
         assertEquals(0f, state.volumeOf(Part.ORCHESTRA))
         assertEquals(1f, state.volumeOf(Part.PIANO))
         assertEquals(0.0, state.start)
+    }
+
+    private fun click(x: Float, y: Float) {
+        for (type in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) {
+            scene.sendPointerEvent(type, Offset(x, y), timeMillis = clock / 1_000_000, button = if (type == PointerEventType.Move) null else PointerButton.Primary)
+            frame()
+        }
+        frame()
+    }
+
+    @Test
+    fun `parts are turned on and off separately`() {
+        openConcert()
+        click(39f, SLIDER_Y)
+        assertEquals(Hearing.PIANO, state.hearing)
+        state.toggleHeard(Part.PIANO)
+        assertEquals(Hearing.SOLOIST, state.hearing)
+        click(39f, SLIDER_Y)
+        assertEquals(Hearing.ORCHESTRA, state.hearing)
+        state.toggleHeard(Part.PIANO)
+        assertEquals(Hearing.BOTH, state.hearing)
+        state.toggleHeard(Part.SOLOIST)
+        assertTrue(!state.hearSoloist)
+    }
+
+    @Test
+    fun `pieces are in a menu and settings in a panel`() {
+        openConcert()
+        state.close()
+        frame()
+        val second = files.mix("mozart-concerto-12-a").also { it.parentFile.mkdirs() }
+        second.createNewFile()
+        val fresh = Accompanist(files, CoroutineScope(uiThread), Python(repository))
+        val other = ImageComposeScene(1400, 800) { AccompanistScreen(fresh, {}, {}) }
+        try {
+            fun press(x: Float, y: Float) {
+                for (type in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) {
+                    other.sendPointerEvent(type, Offset(x, y), timeMillis = clock / 1_000_000, button = if (type == PointerEventType.Move) null else PointerButton.Primary)
+                    repeat(2) { other.render(clock.also { clock += 16_000_000 }) }
+                }
+            }
+            fun shootOther(name: String) {
+                frame()
+                File("build/screenshots/$name.png").writeBytes(assertNotNull(other.render(clock.also { clock += 16_000_000 }).encodeToData()).bytes)
+            }
+            waitFor("the devices") { fresh.outputs.size > 1 || fresh.inputs.isNotEmpty() }
+            shootOther("accompanist-empty")
+            press(60f, 26f)
+            shootOther("accompanist-menu")
+            // The second in the list, below the title.
+            press(100f, 105f)
+            assertEquals("small", fresh.concert)
+            waitFor("the recording") { fresh.orchestra != null }
+            press(1369f, 26f)
+            shootOther("accompanist-settings")
+            // Near the right end of the first slider.
+            val before = fresh.threshold
+            press(1330f, 173f)
+            assertTrue(fresh.threshold > before, "${fresh.threshold}")
+        } finally {
+            fresh.close()
+            other.close()
+        }
     }
 
     @Test
@@ -196,8 +259,8 @@ class AccompanistTest {
     }
 
     private companion object {
-        /** In the lane of the orchestra, on a screen of 1400 wide. */
-        const val SLIDER_MIDDLE = 1276f
-        const val SLIDER_Y = 92f
+        /** In the controls of the orchestra. */
+        const val SLIDER_MIDDLE = 108f
+        const val SLIDER_Y = 210f
     }
 }

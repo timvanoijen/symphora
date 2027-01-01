@@ -21,8 +21,8 @@ import symphora.desktop.audio.convertToWav
 import symphora.desktop.audio.loadMono
 
 /** Which parts of the recording are heard. */
-enum class Hearing(val label: String, val orchestra: Boolean, val piano: Boolean) {
-    ORCHESTRA("Orchestra", true, false), PIANO("Piano", false, true), BOTH("Both", true, true), SOLOIST("Only the soloist", false, false)
+enum class Hearing(val orchestra: Boolean, val piano: Boolean) {
+    ORCHESTRA(true, false), PIANO(false, true), BOTH(true, true), SOLOIST(false, false)
 }
 
 /** The sounds that each have their own volume: two from the recording with orchestra, and the soloist's recording. */
@@ -56,6 +56,24 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
 
     var hearing by mutableStateOf(Hearing.BOTH)
     var hearSoloist by mutableStateOf(true)
+
+    fun isHeard(part: Part) = when (part) {
+        Part.ORCHESTRA -> hearing.orchestra
+        Part.PIANO -> hearing.piano
+        // While listening, a recording of the soloist is not in time with the others, so it is only heard alone.
+        Part.SOLOIST -> if (isPlaying) hearing == Hearing.SOLOIST else hearSoloist
+    }
+
+    /** Turns a part on or off. Without orchestra and piano, listening plays the recording of the soloist. */
+    fun toggleHeard(part: Part) {
+        if (part == Part.SOLOIST) {
+            if (isPlaying) hearing = if (hearing == Hearing.SOLOIST) Hearing.BOTH else Hearing.SOLOIST else hearSoloist = !hearSoloist
+            return
+        }
+        val orchestra = hearing.orchestra != (part == Part.ORCHESTRA)
+        val piano = hearing.piano != (part == Part.PIANO)
+        hearing = Hearing.entries.first { it.orchestra == orchestra && it.piano == piano }
+    }
 
     /** Whether the orchestra takes over the tuning of the soloist. */
     var inTune by mutableStateOf(true)
