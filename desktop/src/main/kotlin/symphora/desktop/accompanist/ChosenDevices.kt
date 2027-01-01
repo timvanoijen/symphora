@@ -1,0 +1,38 @@
+package symphora.desktop.accompanist
+
+import java.io.File
+import java.io.IOException
+import java.util.Properties
+
+/** Remembers in [file] which input and output were chosen, by name, for the next time the app is opened. */
+class ChosenDevices(private val file: File) {
+    private val names = Properties()
+
+    init {
+        try {
+            if (file.exists()) file.reader().use(names::load)
+        } catch (_: IOException) {
+            // Then nothing was chosen.
+        } catch (_: IllegalArgumentException) {
+            // The same for a damaged file.
+        }
+    }
+
+    var input: String?
+        get() = names.getProperty("input")
+        set(value) = save("input", value)
+
+    var output: String?
+        get() = names.getProperty("output")
+        set(value) = save("output", value)
+
+    private fun save(key: String, name: String?) {
+        if (name == null) names.remove(key) else names.setProperty(key, name)
+        try {
+            file.parentFile.mkdirs()
+            file.writer().use { names.store(it, null) }
+        } catch (_: IOException) {
+            // It still counts until the app is closed.
+        }
+    }
+}

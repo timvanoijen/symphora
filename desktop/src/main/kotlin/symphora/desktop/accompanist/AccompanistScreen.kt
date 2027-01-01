@@ -2,7 +2,10 @@ package symphora.desktop.accompanist
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -52,6 +56,7 @@ import symphora.desktop.clock
 import symphora.desktop.drawWave
 
 private val rest = Color(0x33FFFFFF)
+private val KNOB = 7.dp
 
 @Composable
 fun AccompanistScreen(state: Accompanist, chooseConcert: () -> Unit, chooseSolo: () -> Unit) {
@@ -69,8 +74,8 @@ fun AccompanistScreen(state: Accompanist, chooseConcert: () -> Unit, chooseSolo:
                 Empty(state, chooseConcert, Modifier.weight(1f))
             } else {
                 Ruler(state)
-                Lane(state, "Orchestra", state.orchestra, Colors.referenceWave, state.hearing.orchestra, Modifier.weight(1f))
-                Lane(state, "Piano in the recording", state.piano, Colors.trackWave, state.hearing.piano, Modifier.weight(1f))
+                Lane(state, Part.ORCHESTRA, "Orchestra", state.orchestra, Colors.referenceWave, state.hearing.orchestra, Modifier.weight(1f))
+                Lane(state, Part.PIANO, "Piano in the recording", state.piano, Colors.trackWave, state.hearing.piano, Modifier.weight(1f))
                 SoloistLane(state, Modifier.weight(0.6f))
                 Controls(state)
             }
@@ -96,7 +101,16 @@ private fun Sidebar(state: Accompanist, chooseConcert: () -> Unit, chooseSolo: (
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button("Use a recording…", onClick = chooseSolo)
-            Button("Refresh") { state.findInputs() }
+            Button("Refresh") { state.findDevices() }
+        }
+        Spacer(Modifier.height(16.dp))
+        Label("PLAY SOUND ON", color = Colors.faint, size = 11.sp)
+        for (output in state.outputs) {
+            Button(output.name, chosen = output === state.output, modifier = Modifier.fillMaxWidth()) { state.choose(output) }
+        }
+        state.missingOutput?.let {
+            Label("Not connected: $it.", color = Colors.selected, size = 11.sp)
+            Label("Connect it and press Refresh.", color = Colors.selected, size = 11.sp)
         }
         Spacer(Modifier.height(16.dp))
         Setting("Silence below", "${state.threshold.roundToInt()} dB", { state.changeThreshold(state.threshold - 2) }, { state.changeThreshold(state.threshold + 2) })
@@ -222,7 +236,7 @@ private fun DrawScope.drawPositions(state: Accompanist) {
 }
 
 @Composable
-private fun Lane(state: Accompanist, name: String, clip: Clip?, color: Color, audible: Boolean, modifier: Modifier) {
+private fun Lane(state: Accompanist, part: Part, name: String, clip: Clip?, color: Color, audible: Boolean, modifier: Modifier) {
     Box(modifier.fillMaxWidth().background(Colors.panel).clipToBounds().navigation(state)) {
         Canvas(Modifier.fillMaxSize()) {
             // Where the piano rests, the orchestra leads.
@@ -234,6 +248,38 @@ private fun Lane(state: Accompanist, name: String, clip: Clip?, color: Color, au
         }
         Canvas(Modifier.fillMaxSize()) { drawPositions(state) }
         Label(name, Modifier.padding(6.dp), color = if (audible) Colors.text else Colors.faint)
+        Volume(state, part, audible, Modifier.align(Alignment.TopEnd))
+    }
+}
+
+/** Click or drag to change how loud a part is. */
+@Composable
+private fun Volume(state: Accompanist, part: Part, audible: Boolean, modifier: Modifier) {
+    val color = if (audible) Colors.text else Colors.faint
+    Row(modifier.background(Colors.panel.copy(alpha = 0.8f)).padding(horizontal = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Label("Volume", color = color)
+        Canvas(
+            Modifier.width(120.dp).height(28.dp).pointerInput(state, part) {
+                awaitEachGesture {
+                    val margin = KNOB.toPx()
+                    fun move(change: PointerInputChange) {
+                        state.changeVolume(part, (change.position.x - margin) / (size.width - 2 * margin))
+                        change.consume()
+                    }
+                    val down = awaitFirstDown()
+                    move(down)
+                    drag(down.id) { move(it) }
+                }
+            },
+        ) {
+            val margin = KNOB.toPx()
+            val middle = size.height / 2
+            val x = margin + state.volumeOf(part) * (size.width - 2 * margin)
+            drawLine(Colors.faint, Offset(margin, middle), Offset(size.width - margin, middle), 3.dp.toPx())
+            drawLine(color, Offset(margin, middle), Offset(x, middle), 3.dp.toPx())
+            drawCircle(color, margin, Offset(x, middle))
+        }
+        Label(if (audible) "${(state.volumeOf(part) * 100).roundToInt()}%" else "off", Modifier.width(40.dp), color = color)
     }
 }
 
@@ -261,6 +307,11 @@ private fun SoloistLane(state: Accompanist, modifier: Modifier) {
         }
         Canvas(Modifier.fillMaxSize()) { drawPositions(state) }
         Label("You" + (state.input?.let { " (${it.name})" } ?: ""), Modifier.padding(6.dp))
+        // What a microphone hears is not played back: it would come too late.
+        if (state.input is SoloInput.Recording) {
+            val audible = if (state.isPlaying) state.hearing == Hearing.SOLOIST else state.hearSoloist
+            Volume(state, Part.SOLOIST, audible, Modifier.align(Alignment.TopEnd))
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package symphora.desktop.accompanist
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
@@ -12,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import symphora.desktop.audio.Clip
 import symphora.desktop.audio.Course
+import symphora.desktop.audio.Output
 import symphora.desktop.audio.Player
 import symphora.desktop.audio.RATE
 import symphora.desktop.audio.Voice
@@ -22,6 +24,9 @@ import symphora.desktop.audio.loadMono
 enum class Hearing(val label: String, val orchestra: Boolean, val piano: Boolean) {
     ORCHESTRA("Orchestra", true, false), PIANO("Piano", false, true), BOTH("Both", true, true), SOLOIST("Only the soloist", false, false)
 }
+
+/** The sounds that each have their own volume: two from the recording with orchestra, and the soloist's recording. */
+enum class Part { ORCHESTRA, PIANO, SOLOIST }
 
 /** A moment of the live playing: when in the recording, and how loud from 0 to 1. */
 class Heard(val time: Double, val level: Float)
@@ -58,6 +63,18 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
     /** Volume of everything, 0 to 1. */
     var volume by mutableStateOf(1f)
 
+    /** Where the slider of each part stands, 0 to 1. */
+    private val sliders = mutableStateMapOf<Part, Float>()
+
+    fun volumeOf(part: Part) = sliders[part] ?: 1f
+
+    fun changeVolume(part: Part, slider: Float) {
+        sliders[part] = slider.coerceIn(0f, 1f)
+    }
+
+    /** Squared, so that halfway sounds about half as loud. */
+    private fun loudnessOf(part: Part) = volume * volumeOf(part) * volumeOf(part)
+
     var start by mutableStateOf(0.0)
         private set
     var playhead by mutableStateOf(0.0)
@@ -74,6 +91,13 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
         private set
     var input by mutableStateOf<SoloInput?>(null)
         private set
+    var outputs by mutableStateOf(listOf(Output.standard))
+        private set
+    var output by mutableStateOf(Output.standard)
+        private set
+
+    /** The devices that were chosen last, also when they are not connected now. */
+    private val chosen = ChosenDevices(files.devices)
 
     /** Softer sound than this, in decibels, counts as silence. */
     var threshold by mutableStateOf(-50.0)
@@ -104,23 +128,39 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
     }
 
     init {
-        findInputs()
+        findDevices()
     }
 
-    fun findInputs() {
+    /** Looks for what is connected now. A chosen device that is back is used again. */
+    fun findDevices() {
         val recordings = inputs.filterIsInstance<SoloInput.Recording>()
         scope.launch {
-            val devices = withContext(Dispatchers.IO) { SoloInput.devices() }
+            val (devices, places) = withContext(Dispatchers.IO) { SoloInput.devices() to Output.all() }
             inputs = devices + recordings
-            val same = inputs.firstOrNull { it.name == input?.name }
-            input = same ?: inputs.firstOrNull()
+            val wanted = (input as? SoloInput.Recording)?.name ?: chosen.input
+            input = inputs.firstOrNull { it.name == wanted } ?: inputs.firstOrNull { it.name == input?.name } ?: inputs.firstOrNull()
+            outputs = places
+            output = places.firstOrNull { it.name == chosen.output } ?: Output.standard
+            missingOutput = chosen.output?.takeIf { it != output.name }
         }
+    }
+
+    /** The output that was chosen but is not connected, so that [output] is used instead. */
+    var missingOutput by mutableStateOf<String?>(null)
+        private set
+
+    fun choose(output: Output) {
+        stop()
+        this.output = output
+        chosen.output = output.name
+        missingOutput = null
     }
 
     fun choose(input: SoloInput) {
         stop()
         soloist.clear()
         this.input = input
+        if (input is SoloInput.Device) chosen.input = input.name
         if (input !is SoloInput.Recording && hearing == Hearing.SOLOIST) hearing = Hearing.BOTH
     }
 
@@ -253,16 +293,17 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
         val keys = piano ?: return
         stop()
         val gain = balance
-        val loudStrings = { if (hearing.orchestra) volume else 0f }
-        val loudKeys = { if (hearing.piano) volume else 0f }
+        val loudStrings = { if (hearing.orchestra) loudnessOf(Part.ORCHESTRA) else 0f }
+        val loudKeys = { if (hearing.piano) loudnessOf(Part.PIANO) else 0f }
         // The recording of the soloist begins at the starting point. It is not in time with the others.
         val solo = (input as? SoloInput.Recording)?.let { recording ->
-            val loud = { if (hearing == Hearing.SOLOIST) volume else 0f }
+            val loud = { if (hearing == Hearing.SOLOIST) loudnessOf(Part.SOLOIST) else 0f }
             Voice(recording.clip, loud, loud, { it - start }, gain * recording.clip.gain / keys.gain)
         }
         player.play(
             listOfNotNull(Voice(strings, loudStrings, loudStrings, { it }, gain), Voice(keys, loudKeys, loudKeys, { it }, gain), solo),
             Course(start, duration, null, 1.0),
+            output,
         )
         isPlaying = true
     }
@@ -289,12 +330,12 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
         // As loud as the piano in the recording would be.
         val soloGain = (source as? SoloInput.Recording)?.let { gain * it.clip.gain / keys.gain } ?: 0f
         val loudness = Loudness(
-            orchestra = { if (hearing.orchestra) gain * volume else 0f },
-            piano = { if (hearing.piano) gain * volume else 0f },
-            soloist = { if (hearSoloist) soloGain * volume else 0f },
+            orchestra = { if (hearing.orchestra) gain * loudnessOf(Part.ORCHESTRA) else 0f },
+            piano = { if (hearing.piano) gain * loudnessOf(Part.PIANO) else 0f },
+            soloist = { if (hearSoloist) soloGain * loudnessOf(Part.SOLOIST) else 0f },
         )
         if (hearing == Hearing.BOTH) hearing = Hearing.ORCHESTRA
-        duet = Duet(strings, keys, source, follower!!, start, threshold, { inTune }, loudness, { delay / 1000.0 }).also {
+        duet = Duet(strings, keys, source, output, follower!!, start, threshold, { inTune }, loudness, { delay / 1000.0 }).also {
             it.onDecision = { made ->
                 scope.launch {
                     if (isAccompanying) {

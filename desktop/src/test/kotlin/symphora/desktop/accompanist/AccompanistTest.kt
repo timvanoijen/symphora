@@ -27,6 +27,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import symphora.desktop.audio.Output
 
 /** Drives the real screen with a small artificial concerto. Its sound is played at volume 0. */
 class AccompanistTest {
@@ -128,6 +129,50 @@ class AccompanistTest {
     }
 
     @Test
+    fun `each part has its own volume and dragging it does not move the starting point`() {
+        openConcert()
+        shoot("accompanist-volumes")
+        fun send(type: PointerEventType, x: Float, button: PointerButton? = null) {
+            scene.sendPointerEvent(type, Offset(x, SLIDER_Y), timeMillis = clock / 1_000_000, button = button)
+            frame()
+        }
+        send(PointerEventType.Move, SLIDER_MIDDLE + 20)
+        send(PointerEventType.Press, SLIDER_MIDDLE + 20, PointerButton.Primary)
+        assertTrue(state.volumeOf(Part.ORCHESTRA) in 0.6f..0.8f, "${state.volumeOf(Part.ORCHESTRA)}")
+        send(PointerEventType.Move, SLIDER_MIDDLE)
+        assertEquals(0.5f, state.volumeOf(Part.ORCHESTRA), 0.05f)
+        // Beyond the end is silence, not less.
+        send(PointerEventType.Move, SLIDER_MIDDLE - 200)
+        send(PointerEventType.Release, SLIDER_MIDDLE - 200, PointerButton.Primary)
+        for (i in 0 until 60) frame()
+        assertEquals(0f, state.volumeOf(Part.ORCHESTRA))
+        assertEquals(1f, state.volumeOf(Part.PIANO))
+        assertEquals(0.0, state.start)
+    }
+
+    @Test
+    fun `the chosen output is used again when it is connected`() {
+        waitFor("the devices") { state.outputs.size > 1 || state.inputs.isNotEmpty() }
+        assertEquals(Output.standard, state.output)
+        assumeTrue(state.outputs.size > 1, "needs a sound card")
+        val device = state.outputs.last()
+        state.choose(device)
+        openConcert()
+        state.togglePlay()
+        waitFor("playback") { state.playhead > 0.5 }
+        state.togglePlay()
+        assertEquals(null, state.message)
+
+        val next = Accompanist(files, CoroutineScope(uiThread), Python(repository))
+        waitFor("the same device") { next.output.name == device.name }
+        assertEquals(null, next.missingOutput)
+        ChosenDevices(files.devices).output = "A device that is not there"
+        val last = Accompanist(files, CoroutineScope(uiThread), Python(repository))
+        waitFor("the missing device") { last.missingOutput == "A device that is not there" }
+        assertEquals(Output.standard, last.output)
+    }
+
+    @Test
     fun `the orchestra leads until the soloist enters and then follows`() {
         assumeTrue(File(repository, "ml/.venv").exists() && File(repository, "data/models/current.txt").exists(), "needs the trained models")
         openConcert()
@@ -148,5 +193,11 @@ class AccompanistTest {
         assertTrue(abs(decision.position - decision.soloist) < 0.3, "${decision.position} against ${decision.soloist}")
         assertTrue(abs(state.playhead - decision.position) < 0.4, "${state.playhead} against ${decision.position}")
         state.stop()
+    }
+
+    private companion object {
+        /** In the lane of the orchestra, on a screen of 1400 wide. */
+        const val SLIDER_MIDDLE = 1276f
+        const val SLIDER_Y = 92f
     }
 }

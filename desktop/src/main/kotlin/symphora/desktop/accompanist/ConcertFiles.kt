@@ -10,6 +10,9 @@ import symphora.desktop.slug
 class ConcertFiles(val folder: File) {
     private val concerts = File(folder, "data/accompaniments")
 
+    /** Which sound devices were chosen last. */
+    val devices = File(folder, "data/accompanist.properties")
+
     fun list(): List<String> =
         concerts.listFiles { file -> File(file, "mix.wav").exists() }.orEmpty().map { it.name }.sorted()
 

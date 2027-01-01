@@ -1,12 +1,25 @@
 package symphora.desktop.audio
 
-import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
 import kotlin.concurrent.thread
 
 /** One recording in the mix. [timeAt] converts time on the shared time axis to time in the recording. */
 class Voice(clip: Clip, val left: () -> Float, val right: () -> Float, val timeAt: (Double) -> Double, val gain: Float = clip.gain) {
     val stretcher = Stretcher(clip.samples)
+    val leftRamp = Ramp()
+    val rightRamp = Ramp()
+}
+
+/** A loudness that glides to each new value within one block, because a sudden change is heard as a click. */
+class Ramp {
+    private var from = Float.NaN
+    private var to = Float.NaN
+
+    fun towards(loudness: Float) {
+        from = if (to.isNaN()) loudness else to
+        to = loudness
+    }
+
+    fun at(index: Int) = from + (to - from) * index / Stretcher.HOP
 }
 
 /** Where playback is on the time axis: from [start] to [end], or round and round between [loop]'s ends. */
@@ -25,11 +38,11 @@ fun mix(voices: List<Voice>, course: Course, frame: Long, output: FloatArray, sc
     output.fill(0f)
     for (voice in voices) {
         voice.stretcher.next(voice.timeAt(course.timeAt(frame)), scratch)
-        val left = voice.gain * voice.left()
-        val right = voice.gain * voice.right()
+        voice.leftRamp.towards(voice.gain * voice.left())
+        voice.rightRamp.towards(voice.gain * voice.right())
         for (i in 0 until Stretcher.HOP) {
-            output[2 * i] += scratch[i] * left
-            output[2 * i + 1] += scratch[i] * right
+            output[2 * i] += scratch[i] * voice.leftRamp.at(i)
+            output[2 * i + 1] += scratch[i] * voice.rightRamp.at(i)
         }
     }
 }
@@ -50,13 +63,13 @@ class Player {
     /** Time on the shared axis that is audible now, or null when nothing was played since [stop]. */
     val position: Double? get() = session?.position
 
-    fun play(voices: List<Voice>, course: Course) {
+    fun play(voices: List<Voice>, course: Course, output: Output = Output.standard) {
         stop()
         val current = Session(course)
         session = current
         thread(name = "playback", isDaemon = true) {
             try {
-                run(voices, current)
+                run(voices, current, output)
             } catch (e: Exception) {
                 current.failure = e
             } finally {
@@ -70,10 +83,9 @@ class Player {
         session = null
     }
 
-    private fun run(voices: List<Voice>, session: Session) {
-        val format = AudioFormat(RATE.toFloat(), 16, 2, true, false)
-        AudioSystem.getSourceDataLine(format).use { line ->
-            line.open(format, 4 * BLOCKS_BUFFERED * Stretcher.HOP)
+    private fun run(voices: List<Voice>, session: Session, output: Output) {
+        output.line().use { line ->
+            line.open(Output.format, 4 * BLOCKS_BUFFERED * Stretcher.HOP)
             line.start()
             val mixed = FloatArray(2 * Stretcher.HOP)
             val scratch = FloatArray(Stretcher.HOP)

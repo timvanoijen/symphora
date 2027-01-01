@@ -1,13 +1,13 @@
 package symphora.desktop.accompanist
 
 import java.util.concurrent.locks.LockSupport
-import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.pow
 import symphora.desktop.audio.Clip
+import symphora.desktop.audio.Output
 import symphora.desktop.audio.RATE
+import symphora.desktop.audio.Ramp
 import symphora.desktop.audio.Stretcher
 
 /** Loudness of each part of what is heard, read again for every block. */
@@ -52,6 +52,7 @@ class Duet(
     private val orchestra: Clip,
     private val piano: Clip,
     private val input: SoloInput,
+    private val output: Output,
     private val follower: FollowerProcess,
     private val start: Double,
     private val threshold: Double,
@@ -135,15 +136,17 @@ class Duet(
     }
 
     private fun playOrchestra() {
-        val format = AudioFormat(RATE.toFloat(), 16, 2, true, false)
         val hop = Stretcher.HOP
-        AudioSystem.getSourceDataLine(format).use { line ->
-            line.open(format, 4 * BLOCKS_BUFFERED * hop)
+        output.line().use { line ->
+            line.open(Output.format, 4 * BLOCKS_BUFFERED * hop)
             line.start()
             val pursuit = Pursuit(start)
             val strings = Stretcher(orchestra.samples)
             val keys = Stretcher(piano.samples)
             val solo = (input as? SoloInput.Recording)?.clip?.samples
+            val stringsRamp = Ramp()
+            val keysRamp = Ramp()
+            val soloRamp = Ramp()
             val scratch = FloatArray(hop)
             val mixed = FloatArray(hop)
             val bytes = ByteArray(4 * hop)
@@ -159,15 +162,17 @@ class Duet(
                 if (wanted != null) cents = cents?.let { it + (wanted - it).coerceIn(-SLIDE * hop / RATE, SLIDE * hop / RATE) } ?: wanted
                 val pitch = 2.0.pow((cents ?: 0.0) / 1200)
                 mixed.fill(0f)
+                stringsRamp.towards(loudness.orchestra())
+                keysRamp.towards(loudness.piano())
+                soloRamp.towards(loudness.soloist())
                 if (audible || before > 0) {
-                    for ((stretcher, loud) in listOf(strings to loudness.orchestra(), keys to loudness.piano())) {
+                    for ((stretcher, loud) in listOf(strings to stringsRamp, keys to keysRamp)) {
                         stretcher.next(pursuit.position, scratch, pitch)
-                        for (i in 0 until hop) mixed[i] += scratch[i] * loud * (before + (pursuit.volume - before) * i / hop)
+                        for (i in 0 until hop) mixed[i] += scratch[i] * loud.at(i) * (before + (pursuit.volume - before) * i / hop)
                     }
                 }
                 if (solo != null) {
-                    val loud = loudness.soloist() / 32768
-                    for (i in 0 until hop) mixed[i] += solo.getOrElse((frame + i).toInt()) { 0 } * loud
+                    for (i in 0 until hop) mixed[i] += solo.getOrElse((frame + i).toInt()) { 0 } / 32768f * soloRamp.at(i)
                 }
                 for (i in 0 until hop) {
                     val value = (mixed[i] * 32767).toInt().coerceIn(-32768, 32767)
