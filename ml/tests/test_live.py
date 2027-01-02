@@ -127,6 +127,37 @@ def test_the_orchestra_waits_for_a_soloist_who_stops(model):
     assert abs(done[int(16 * RATE)].position - 10) < 0.3
 
 
+def held(piano: torch.Tensor, seconds: float, loud: float = 0.03) -> torch.Tensor:
+    """[piano] with its last moments sounding on, never silent."""
+    time = torch.arange(int(seconds * SOUND_RATE)) / SOUND_RATE
+    return torch.cat([piano, loud * torch.sin(2 * np.pi * 220 * time)])
+
+
+@pytest.mark.parametrize("cadenza", [False, True])
+def test_the_orchestra_does_not_wait_for_the_last_note_to_die_away(model, cadenza):
+    tune = melody(18)
+    piano = torch.cat([silence(2), tune, silence(8), melody(4, seed=3)])
+    hum = 0.1 * torch.sin(2 * np.pi * 110 * torch.arange(len(piano)) / SOUND_RATE)
+    hum[2 * SOUND_RATE : 20 * SOUND_RATE] *= 0.0 if cadenza else 1.0
+    score = Score(piano, model, hum)
+    assert bool(score.cadenzas) == cadenza
+    performance = Performance(score, model, 0.0)
+    live = torch.cat([held(torch.cat([silence(2), tune]), 8), melody(4, seed=3)])
+    done = [performance.play(block) for block in blocks(live)]
+    resting = done[25 * RATE]
+    assert resting.state == LEADING and 23.5 < resting.position < 25.5
+    after = done[int(31 * RATE)]
+    assert after.state == FOLLOWING and abs(after.position - 31) < 0.5
+
+
+def test_a_long_note_in_the_middle_is_waited_for(model):
+    tune = melody(12)
+    score = Score(torch.cat([tune, silence(4)]), model)
+    performance = Performance(score, model, 0.0)
+    done = [performance.play(block) for block in blocks(held(tune[: 6 * SOUND_RATE], 5))]
+    assert not any(decision.state == LEADING for decision in done[RATE:])
+
+
 def test_at_the_start_the_orchestra_waits_for_the_soloist(model):
     tune = melody(10)
     done = perform(Score(tune, model), model, torch.cat([silence(3), tune[3 * SOUND_RATE :]]), start=3.0)

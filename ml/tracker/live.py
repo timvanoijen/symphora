@@ -42,6 +42,12 @@ other solos of those concertos at most -18."""
 STRANGE = 0.55
 """A cadenza that is less like that of the recording than this is another one."""
 
+ATTACK = 0.3
+"""A live note that rises by more than this, on the scale of the features, was struck. Noise stays below 0.2,
+and a chord that rings below 0.3."""
+CLEAR_ATTACK = 0.4
+"""The same in the recording, where traces of the orchestra must not count."""
+
 def loudness(sound: torch.Tensor) -> torch.Tensor:
     """Decibels below full scale of every step: of the STEP_SAMPLES samples before it."""
     blocks = torch.nn.functional.pad(sound, (STEP_SAMPLES, 0))
@@ -92,6 +98,22 @@ class Score:
         for i in range(1, steps):
             self.entry[i] = i if resting[i] else self.entry[i - 1]
 
+        # For every step: when the last note before the next rest is struck, or that rest itself if there is none.
+        rises = found[1].amax(dim=1)
+        per_step = FINE_RATE // RATE
+        rises = torch.nn.functional.pad(rises, (per_step - 1, steps * per_step))[: steps * per_step].reshape(steps, per_step).amax(dim=1)
+        struck = (rises > CLEAR_ATTACK).numpy() & ~resting
+        self.last_note = self.next_rest.copy()
+        for i in range(steps - 2, -1, -1):
+            if self.next_rest[i] == self.next_rest[i + 1]:
+                self.last_note[i] = self.last_note[i + 1]
+            if struck[i] and self.last_note[i] == self.next_rest[i]:
+                self.last_note[i] = i
+        # Also for the steps after it.
+        for i in range(1, steps):
+            if self.next_rest[i] == self.next_rest[i - 1]:
+                self.last_note[i] = self.last_note[i - 1]
+
         self.cadenzas = []
         """First and last step of every cadenza."""
         if orchestra is not None:
@@ -123,6 +145,8 @@ class Heard:
     """How much the live sound is like that place, up to 1."""
     level: float
     """Loudness of the live sound in decibels below full scale."""
+    ringing: bool = False
+    """The last note before a rest has been struck, and only sounds on."""
 
 
 class Follower:
@@ -135,6 +159,10 @@ class Follower:
         self.ear = Ear(SOUND_RATE)
         self.silent = REST
         self.since = 0
+        self.unstruck = 0
+        """Steps since the soloist struck a note."""
+        self.ignored: float | None = None
+        """While a last note rings on into a rest: the softest it has been. It does not count as playing."""
         self.following = model.begin(score.known, start)
 
     def expect(self, place: float):
@@ -142,13 +170,26 @@ class Follower:
         self.silent = max(self.silent, REST)
         self.following.expect(place)
 
+    def let_ring(self, place: float):
+        """The solo is over and the rest at [place] has begun, although the last note still sounds."""
+        self.expect(place)
+        self.ignored = 0.0
+
     def hear(self, samples: torch.Tensor) -> Heard:
         """[samples]: the next STEP_SAMPLES samples, mono."""
         following = self.following
         level = float(10 * torch.log10(samples.square().mean() + 1e-10))
-        sound = self.ear.hear(samples)[:, -1, PIANO : PIANO + NOTES]
+        finely = self.ear.hear(samples)[:, :, PIANO : PIANO + NOTES]
+        sound = finely[:, -1]
         was_playing = self.silent < REST
-        self.silent = 0 if level > self.threshold else self.silent + 1
+        struck = level > self.threshold and float(finely[1].max()) > ATTACK
+        self.unstruck = 0 if struck else self.unstruck + 1
+        if self.ignored is not None:
+            self.ignored = min(self.ignored, level)
+            # A very soft entry may have no clear attack, but it does grow.
+            if struck or level > max(self.threshold, self.ignored + 10):
+                self.ignored = None
+        self.silent = 0 if level > self.threshold and self.ignored is None else self.silent + 1
         playing = self.silent < REST
         self.since = self.since + 1 if playing else 0
         following.listen(sound * playing)
@@ -164,7 +205,11 @@ class Follower:
         if not playing:
             return Heard(following.place, 1.0, False, 0, 0.0, level)
         place, speed, alike = following.judge()
-        return Heard(place, speed, True, self.since, alike, level)
+        here = min(max(round(place), 0), len(self.score) - 1)
+        # Two steps, as the place is not exact.
+        ringing = self.unstruck >= REST and not self.score.resting[here] \
+            and self.score.last_note[here] < self.score.next_rest[here] and place >= self.score.last_note[here] - 2
+        return Heard(place, speed, True, self.since, alike, level, bool(ringing))
 
 
 SURE_OF_TUNING = 4.0
@@ -215,6 +260,8 @@ class Conductor:
         self.state = LEADING
 
     def _choose(self, heard: Heard) -> str:
+        if heard.ringing:
+            return LEADING
         if heard.playing:
             return FOLLOWING
         here = min(max(int(self.orchestra), 0), len(self.score) - 1)
@@ -248,7 +295,8 @@ class Conductor:
             most = MOST_CHANGE if self.speed > 0.5 else BRAKES
             wanted = max(wanted, 0.2)
         elif state == LEADING:
-            wanted, most = 1.0, MOST_CHANGE / 4 if self.speed > 0.5 else BRAKES
+            # Back to the tempo of the recording gently, unless it was still catching up.
+            wanted, most = 1.0, BRAKES if self.speed < 0.5 else MOST_CHANGE if self.speed > 1.3 else MOST_CHANGE / 4
         else:
             wanted, most = 0.0, BRAKES
         change = min(max(wanted - self.speed, -most / RATE), most / RATE)
@@ -287,6 +335,15 @@ class Performance:
                 self.cue()
         # However long a cadenza takes, the orchestra does not come in before its end.
         ends = [b for a, b in self.score.cadenzas if a < self.conductor.orchestra <= b and heard.playing and heard.position <= b]
+        if heard.ringing and ends and self.likeness < STRANGE:
+            # In a cadenza of their own, a long note says nothing.
+            heard.ringing = False
+        if heard.ringing:
+            # The orchestra goes on, and once it is in the rest it does not matter how long the note sounds.
+            ends = []
+            rest = self.score.next_rest[min(max(round(heard.position), 0), len(self.score) - 1)]
+            if rest < len(self.score) and self.conductor.orchestra >= rest:
+                self.follower.let_ring(float(rest))
         decision = self.conductor.decide(heard, ends[0] if ends else len(self.score) - 1)
         if self.known_tuning is not None:
             decision.tuning = difference(self.known_tuning, self.score.tuning)
