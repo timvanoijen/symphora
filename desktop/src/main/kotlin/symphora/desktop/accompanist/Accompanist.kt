@@ -174,11 +174,11 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
     }
 
     /** Softer sound than this, in decibels, counts as silence. */
-    var threshold by mutableStateOf(-50.0)
+    var threshold by mutableStateOf(USUAL_THRESHOLD)
         private set
 
     /** Extra milliseconds that sound takes to get from the instrument to the app. */
-    var delay by mutableStateOf(60)
+    var delay by mutableStateOf(USUAL_DELAY)
         private set
 
     private var follower by mutableStateOf<FollowerProcess?>(null)
@@ -212,7 +212,9 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
             val (devices, places) = withContext(Dispatchers.IO) { SoloInput.devices() to Output.all() }
             inputs = devices + recordings
             val wanted = (input as? SoloInput.Recording)?.name ?: chosen.input
-            input = inputs.firstOrNull { it.name == wanted } ?: inputs.firstOrNull { it.name == input?.name } ?: inputs.firstOrNull()
+            val found = inputs.firstOrNull { it.name == wanted } ?: inputs.firstOrNull { it.name == input?.name } ?: inputs.firstOrNull()
+            if (found?.name != input?.name) recallSettings(found)
+            input = found
             outputs = places
             output = places.firstOrNull { it.name == chosen.output } ?: Output.standard
             missingOutput = chosen.output?.takeIf { it != output.name }
@@ -234,8 +236,15 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
         stop()
         soloist.clear()
         this.input = input
+        recallSettings(input)
         if (input is SoloInput.Device) chosen.input = input.name
         if (input !is SoloInput.Recording && hearing == Hearing.SOLOIST) hearing = Hearing.BOTH
+    }
+
+    private fun recallSettings(input: SoloInput?) {
+        val device = (input as? SoloInput.Device)?.name
+        threshold = device?.let(chosen::thresholdOf) ?: USUAL_THRESHOLD
+        delay = device?.let(chosen::delayOf) ?: USUAL_DELAY
     }
 
     /** Uses a recording of a pianist as if it were played live. */
@@ -456,11 +465,13 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
 
     fun changeThreshold(decibels: Double) {
         threshold = decibels.coerceIn(-80.0, -10.0)
+        (input as? SoloInput.Device)?.let { chosen.setThreshold(it.name, threshold) }
         if (isAccompanying) follower?.setThreshold(threshold)
     }
 
     fun changeDelay(milliseconds: Int) {
         delay = milliseconds.coerceIn(0, 500)
+        (input as? SoloInput.Device)?.let { chosen.setDelay(it.name, delay) }
     }
 
     // The view
@@ -508,5 +519,10 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
         viewStart = 0.0
         concert = null
         message = null
+    }
+
+    private companion object {
+        const val USUAL_THRESHOLD = -50.0
+        const val USUAL_DELAY = 60
     }
 }

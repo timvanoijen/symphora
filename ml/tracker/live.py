@@ -146,7 +146,7 @@ class Heard:
     level: float
     """Loudness of the live sound in decibels below full scale."""
     ringing: bool = False
-    """The last note before a rest has been struck, and only sounds on."""
+    """The last note before a rest has been struck. It sounds on, or has been released already."""
 
 
 class Follower:
@@ -203,13 +203,16 @@ class Follower:
         if playing and not was_playing:
             following.enter()
         if not playing:
-            return Heard(following.place, 1.0, False, 0, 0.0, level)
+            return Heard(following.place, 1.0, False, 0, 0.0, level, self._is_over(following.place))
         place, speed, alike = following.judge()
-        here = min(max(round(place), 0), len(self.score) - 1)
+        return Heard(place, speed, True, self.since, alike, level, self._is_over(place))
+
+    def _is_over(self, place: float) -> bool:
+        """Whether the solo is over: at [place] the last note before the rest has been struck, and no other followed."""
+        score, here = self.score, min(max(round(place), 0), len(self.score) - 1)
         # Two steps, as the place is not exact.
-        ringing = self.unstruck >= REST and not self.score.resting[here] \
-            and self.score.last_note[here] < self.score.next_rest[here] and place >= self.score.last_note[here] - 2
-        return Heard(place, speed, True, self.since, alike, level, bool(ringing))
+        return self.unstruck >= REST and not bool(score.resting[here]) \
+            and bool(score.last_note[here] < score.next_rest[here] and place >= score.last_note[here] - 2)
 
 
 SURE_OF_TUNING = 4.0

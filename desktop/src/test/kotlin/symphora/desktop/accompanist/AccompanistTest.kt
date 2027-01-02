@@ -236,6 +236,25 @@ class AccompanistTest {
     }
 
     @Test
+    fun `each input keeps its own settings`() {
+        val mixer = javax.sound.sampled.AudioSystem.getMixerInfo().firstOrNull()
+        assumeTrue(mixer != null, "needs a sound card")
+        val near = SoloInput.Device("near: 1=2", mixer!!)
+        val far = SoloInput.Device("far", mixer)
+        state.choose(near)
+        state.changeThreshold(-66.0)
+        state.changeDelay(90)
+        state.choose(far)
+        assertEquals(-50.0 to 60, state.threshold to state.delay)
+        state.changeDelay(20)
+        val next = Accompanist(files, CoroutineScope(uiThread), Python(repository))
+        next.choose(near)
+        assertEquals(-66.0 to 90, next.threshold to next.delay)
+        next.choose(far)
+        assertEquals(-50.0 to 20, next.threshold to next.delay)
+    }
+
+    @Test
     fun `the orchestra leads until the soloist enters and then follows`() {
         assumeTrue(File(repository, "ml/.venv").exists() && File(repository, "data/models/current.txt").exists(), "needs the trained models")
         openConcert()

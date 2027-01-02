@@ -150,6 +150,22 @@ def test_the_orchestra_does_not_wait_for_the_last_note_to_die_away(model, cadenz
     assert after.state == FOLLOWING and abs(after.position - 31) < 0.5
 
 
+@pytest.mark.parametrize("cadenza", [False, True])
+def test_the_orchestra_does_not_wait_when_the_last_note_is_released_early(model, cadenza):
+    """In the recording it sounds for four seconds, and the soloist lets go after one and a half."""
+    tune = melody(18)
+    last = 0.1 * torch.sin(2 * np.pi * 220 * torch.arange(4 * SOUND_RATE) / SOUND_RATE)
+    piano = torch.cat([silence(2), tune, last, silence(6), melody(4, seed=3)])
+    hum = 0.1 * torch.sin(2 * np.pi * 110 * torch.arange(len(piano)) / SOUND_RATE)
+    hum[2 * SOUND_RATE : 24 * SOUND_RATE] *= 0.0 if cadenza else 1.0
+    score = Score(piano, model, hum)
+    assert bool(score.cadenzas) == cadenza
+    performance = Performance(score, model, 0.0)
+    live = torch.cat([silence(2), tune, last[: 3 * SOUND_RATE // 2], silence(6)])
+    done = [performance.play(block) for block in blocks(live)]
+    assert done[-1].state == LEADING and 25.5 < done[-1].position < 28.5
+
+
 def test_a_long_note_in_the_middle_is_waited_for(model):
     tune = melody(12)
     score = Score(torch.cat([tune, silence(4)]), model)

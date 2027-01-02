@@ -30,6 +30,12 @@ class ChosenDevices(private val file: File) {
         get() = names.getProperty("reporting") == "true"
         set(value) = save("reporting", value.toString())
 
+    /** Microphones differ in loudness and delay, so each input has its own. */
+    fun thresholdOf(input: String): Double? = names.getProperty("threshold.$input")?.toDoubleOrNull()
+    fun setThreshold(input: String, decibels: Double) = save("threshold.$input", decibels.toString())
+    fun delayOf(input: String): Int? = names.getProperty("delay.$input")?.toIntOrNull()
+    fun setDelay(input: String, milliseconds: Int) = save("delay.$input", milliseconds.toString())
+
     private fun save(key: String, name: String?) {
         if (name == null) names.remove(key) else names.setProperty(key, name)
         try {
