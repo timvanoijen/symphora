@@ -26,6 +26,17 @@ It needs the Python part and a trained model, see [ml/README.md](ml/README.md).
 | C | Bring the orchestra in now, for instance after a cadenza |
 | Home | Back to the beginning |
 
+## Silence detection
+
+The app must know whether you are playing: the orchestra waits for your entry, and plays on by itself when you rest.
+
+- **Automatic (the default).** The app keeps learning how your room sounds, for every note apart. You are playing when several tones stand out clearly above that. So there is nothing to set, also with a soft microphone or some noise.
+- **Fixed limit.** Turn off **Notice by itself when you play** in the settings, and choose a limit with **Silence below**. All softer sound is ignored. Keep it above the noise of the room and below your softest playing.
+
+The choice and the limit are remembered for each input. If the orchestra waits and hears notes that are too soft to follow, the app says "I hear you, but too softly: turn up the microphone".
+
+With a soft microphone in a noisy room, a very quiet entry may be noticed a little late. Turning up the microphone helps.
+
 ## Connecting your piano
 
 Two things matter:
@@ -81,8 +92,9 @@ Press **Accompany me** at the start of an orchestral introduction and do not pla
 | Problem | Try |
 |---|---|
 | A device is not in the list | Connect it and press **Refresh** |
-| Bars appear while you do not play | The input hears the orchestra or the room. Use headphones, or raise **Silence below** |
-| No bars while you play softly | Raise the gain, or lower **Silence below** |
+| Bars appear while you do not play | The input hears the orchestra or the room. Use headphones, and see [Silence detection](#silence-detection) |
+| The app says "I hear you, but too softly" | Turn up the gain or the microphone |
+| Soft playing is not noticed | The same, and see [Silence detection](#silence-detection) |
 | The orchestra is always late | Raise **Input delay**. If it is always early, lower it |
 | The sound comes much too late | Do not use Bluetooth headphones |
 | The piano is too loud or too soft | Use the piano's own volume or the gain, and the **Volume** of the orchestra in its lane |
