@@ -178,6 +178,8 @@ private fun Situation(state: Accompanist) {
         busy != null -> busy.first + (busy.second?.let { ": ${(it * 100).roundToInt()}%" } ?: "…") to Look.soft
         decision != null -> when (decision.state) {
             "leading" -> "The orchestra leads" to Look.text
+            // Only now, as the orchestra may be heard faintly in the headphones while it plays.
+            "waiting" if decision.faint -> "I hear you, but too softly: turn up the microphone" to Look.warning
             "waiting" -> "The orchestra waits for you" to Look.accent
             else -> "The orchestra follows you" to Look.good
         }
@@ -377,7 +379,7 @@ private fun Soloist(state: Accompanist, showThreshold: Boolean) {
             val height = moment.level * size.height * 0.9f
             drawRect(Look.accent, Offset(x, size.height - height), Size(maxOf(1f, (state.pixelsPerSecond / 20).toFloat()), height))
         }
-        if (showThreshold) {
+        if (showThreshold && !state.automatic) {
             val quiet = size.height * (1 - 0.9f * ((state.threshold + 60) / 60).toFloat().coerceIn(0f, 1f))
             drawLine(Look.warning, Offset(0f, quiet), Offset(size.width, quiet), 1f)
         }

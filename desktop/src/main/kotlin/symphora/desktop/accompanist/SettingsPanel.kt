@@ -47,11 +47,13 @@ fun SettingsPanel(state: Accompanist, close: () -> Unit) {
         }
         Section("Listening to you") {
             val level = state.decision?.level
-            Setting("Silence below", "${state.threshold.roundToInt()} dB", ((state.threshold + 80) / 70).toFloat(), { state.changeThreshold(state.threshold + 2 * it) }) {
+            Switch("Notice by itself when you play", state.automatic, state::changeAutomatic)
+            if (state.automatic) Explanation("Your notes are told from the sounds of the room, however soft they are. Turn this off to choose a fixed limit.")
+            else Setting("Silence below", "${state.threshold.roundToInt()} dB", ((state.threshold + 80) / 70).toFloat(), { state.changeThreshold(state.threshold + 2 * it) }) {
                 state.changeThreshold(-80.0 + 2 * (it * 35).roundToInt())
             }
-            if (level != null) Words("You now: ${level.roundToInt()} dB", color = if (level > state.threshold) Look.good else Look.soft, size = 12.sp)
-            Explanation("Softer sound is ignored. Keep it above the noise of the room and below your softest playing. It is the red line in your own track.")
+            if (level != null) Words("You now: ${level.roundToInt()} dB", color = if (state.decision?.state == "following") Look.good else Look.soft, size = 12.sp)
+            if (!state.automatic) Explanation("Softer sound is ignored. Keep it above the noise of the room and below your softest playing. It is the red line in your own track.")
             Setting("Input delay", "${state.delay} ms", state.delay / 500f, { state.changeDelay(state.delay + 10 * it) }) { state.changeDelay(10 * (it * 50).roundToInt()) }
             Explanation("Raise it if the orchestra is always late. Not used for a recording.")
         }

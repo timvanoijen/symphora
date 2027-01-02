@@ -26,7 +26,7 @@ def test_a_session_can_be_played_again_exactly(tmp_path):
     model = PlaceSpeed().eval()
     score = Score(torch.cat([melody(8), silence(3)]), model)
     # Not closed: the app may be closed at any moment.
-    recorder, decisions = record(tmp_path, blocks(melody(6)), Performance(score, model, 0.0), {40: [{"threshold": -40.0}], 100: [{"cue": True}]}.items())
+    recorder, decisions = record(tmp_path, blocks(melody(6)), Performance(score, model, 0.0, -50.0), {40: [{"threshold": -40.0}], 100: [{"cue": True}]}.items())
     [session] = sessions.sessions(tmp_path)
     with open(session / "session.jsonl", "a") as log:
         log.write('{"block": 120, "posi')

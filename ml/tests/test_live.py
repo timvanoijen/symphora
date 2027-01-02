@@ -72,7 +72,7 @@ def test_live_following_equals_following_afterwards(dtw_tempo):
     reference, live = melody(20), melody(16, speed=1.25)
     score = Score(reference, model)
     assert not score.resting[:380].any()
-    follower = Follower(score, model, 0)
+    follower = Follower(score, model, 0, threshold=-50.0)
     seen, places = [], []
     clues_of = follower.following.clues
     follower.following.clues = lambda: seen.append(clues_of()) or seen[-1]
@@ -216,3 +216,10 @@ def test_the_orchestra_can_be_cued_by_hand(model):
     performance.cue()
     decision = performance.play(silence(0.05))
     assert decision.state == LEADING and abs(decision.position - 20) < 0.7
+
+
+def test_notes_that_are_too_soft_are_reported(model):
+    tune = melody(8)
+    performance = Performance(Score(tune, model), model, 0.0)
+    done = [performance.play(block) for block in blocks(torch.cat([silence(1), tune * 0.002]))]
+    assert done[-1].state == WAITING and done[-1].faint and not done[10].faint

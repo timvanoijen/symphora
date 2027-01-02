@@ -175,16 +175,17 @@ def read(session: Path) -> tuple[dict, dict[int, list[dict]], list, np.ndarray]:
     return begin, commands, decisions[:count], data[: count * STEP_SAMPLES].reshape(-1, STEP_SAMPLES)
 
 
-def replay(session: Path, score, model) -> list:
-    """The decisions that the present code makes."""
+def replay(session: Path, score, model, automatic: bool = False) -> list:
+    """The decisions that the present code makes. [automatic]: whatever limit for silence the user had chosen."""
     from tracker.live import Performance, obey
 
     begin, commands, _, sound = read(session)
-    performance = Performance(score, model, begin["start"], begin["threshold"], begin.get("tuning"))
+    performance = Performance(score, model, begin["start"], None if automatic else begin["threshold"], begin.get("tuning"))
     result = []
     for i, block in enumerate(sound):
         for command in commands.get(i, []):
-            obey(performance, command)
+            if not (automatic and "threshold" in command):
+                obey(performance, command)
         result.append(performance.play(torch.from_numpy(block.astype(np.float32) / 32768)))
     return result
 
@@ -206,6 +207,7 @@ def main():
     parser.add_argument("--from", dest="begin", type=float, help="show every step from here")
     parser.add_argument("--to", type=float)
     parser.add_argument("--generation", help="another than the one that was used")
+    parser.add_argument("--automatic", action="store_true", help="find out what is silence, whatever limit was chosen")
     parser.add_argument("--sound", action="store_true")
     parser.add_argument("--handled", action="store_true", help="the reports have been dealt with, so the session may go")
     parser.add_argument("--folder", type=Path, default=SESSIONS, help="where the sessions are")
@@ -235,7 +237,7 @@ def main():
     begin, commands, before, sound = read(session)
     concert = ROOT / "data" / "accompaniments" / begin["concert"]
     model = generations.load(options.generation or begin["generation"])
-    now = replay(session, load_score(concert, model), model)
+    now = replay(session, load_score(concert, model), model, options.automatic)
     print(f"{session.name}: {begin}")
     for block, given in commands.items():
         print(f"{block / RATE:7.1f} s  {given}")

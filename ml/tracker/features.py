@@ -72,6 +72,8 @@ class Ear:
         self.heard = torch.zeros(self.kernels.shape[0])
         self.level = 1e-3
         self.before = torch.zeros(ONSET_STEPS, BINS)
+        self.tones = torch.zeros(BINS)
+        """How loud every note is now, not relative to anything."""
 
     def hear(self, samples: torch.Tensor) -> torch.Tensor:
         """[samples]: a whole number of fine steps. Shape of the result: 2 x fine steps x BINS."""
@@ -79,6 +81,7 @@ class Ear:
         self.heard = sound[len(samples):]
         both = sound[self.hop:].unfold(0, len(self.heard), self.hop) @ self.kernels
         loudness = torch.hypot(both[:, :BINS], both[:, BINS:])
+        self.tones = loudness[-1]
         loudness, self.level = compress(loudness, self.level)
         known = torch.cat([self.before, loudness])
         self.before = known[-ONSET_STEPS:]

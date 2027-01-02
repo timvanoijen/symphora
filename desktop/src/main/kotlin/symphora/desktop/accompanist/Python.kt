@@ -88,6 +88,8 @@ class Decision(
     val level: Double,
     /** By how many cents (hundredths of a semitone) to raise the orchestra, to be in tune with the soloist. */
     val tuning: Double = 0.0,
+    /** The soloist seems to play, but too softly to be followed. */
+    val faint: Boolean = false,
 )
 
 /** Where a report is: in which session, and its number there, from 0. */
@@ -127,7 +129,7 @@ class FollowerProcess(private val python: Python, concert: File, onReady: (List<
 
     private fun JsonObject.toDecision(time: Long): Decision {
         fun number(name: String) = getValue(name).jsonPrimitive.double
-        return Decision(time, number("position"), number("speed"), getValue("state").jsonPrimitive.content, number("soloist"), number("alike"), number("level"), number("tuning"))
+        return Decision(time, number("position"), number("speed"), getValue("state").jsonPrimitive.content, number("soloist"), number("alike"), number("level"), number("tuning"), getValue("faint").jsonPrimitive.boolean)
     }
 
     /**
@@ -135,15 +137,15 @@ class FollowerProcess(private val python: Python, concert: File, onReady: (List<
      * soloist in cents, if it is known already.
      */
     @Synchronized
-    fun begin(start: Double, threshold: Double, tuning: Double?, onDecision: (Decision) -> Unit) {
+    fun begin(start: Double, threshold: Double?, tuning: Double?, onDecision: (Decision) -> Unit) {
         session++
         this.onDecision = onDecision
         command("""{"start": $start, "threshold": $threshold, "tuning": $tuning}""")
     }
 
-    /** Sound softer than [threshold] decibels counts as silence. */
+    /** Sound softer than [threshold] decibels counts as silence. If null, the tracker finds out what is silence. */
     @Synchronized
-    fun setThreshold(threshold: Double) = command("""{"threshold": $threshold}""")
+    fun setThreshold(threshold: Double?) = command("""{"threshold": $threshold}""")
 
     /** The orchestra comes in now: after the cadenza or solo that is being played. */
     @Synchronized

@@ -22,6 +22,7 @@ from tracker import generations, sessions
 from tracker.controller import CHOSEN, FASTEST, MOST_CHANGE, PATIENCE, Settings
 from tracker.data import NOTES, PIANO, RATE
 from tracker.features import FINE_RATE, Ear, features
+from tracker.silence import CLEAR, Silence
 from tracker.tuning import CERTAIN, Tuning, difference, tuning_of
 from tracker.tuning import SIZE as TUNING_SIZE
 
@@ -45,6 +46,8 @@ STRANGE = 0.55
 ATTACK = 0.3
 """A live note that rises by more than this, on the scale of the features, was struck. Noise stays below 0.2,
 and a chord that rings below 0.3."""
+FAINT = 3 * RATE
+"""For this many steps it is remembered that a note was struck too softly to count."""
 CLEAR_ATTACK = 0.4
 """The same in the recording, where traces of the orchestra must not count."""
 
@@ -147,15 +150,19 @@ class Heard:
     """Loudness of the live sound in decibels below full scale."""
     ringing: bool = False
     """The last note before a rest has been struck. It sounds on, or has been released already."""
+    faint: bool = False
+    """Notes are played, but too softly to count."""
 
 
 class Follower:
     """Hears the soloist step by step, notices silence, and lets a model of any kind do the following."""
 
-    def __init__(self, score: Score, model, start: float, threshold: float = -50.0):
+    def __init__(self, score: Score, model, start: float, threshold: float | None = None):
+        """[threshold]: softer sound counts as silence, in decibels. Without it, that is found out: see [Silence]."""
         self.score = score
-        self.threshold = threshold
-        """Live sound softer than this many decibels counts as silence."""
+        self.silence = Silence(threshold)
+        self.faint = FAINT
+        """Steps since a note was struck that was too soft."""
         self.ear = Ear(SOUND_RATE)
         self.silent = REST
         self.since = 0
@@ -182,14 +189,17 @@ class Follower:
         finely = self.ear.hear(samples)[:, :, PIANO : PIANO + NOTES]
         sound = finely[:, -1]
         was_playing = self.silent < REST
-        struck = level > self.threshold and float(finely[1].max()) > ATTACK
+        sounds = self.silence.sounds(self.ear.tones[PIANO : PIANO + NOTES], level)
+        attack = float(finely[1].max()) > ATTACK
+        struck = sounds and attack
+        self.faint = 0 if attack and not sounds and self.silence.clear > CLEAR else self.faint + 1
         self.unstruck = 0 if struck else self.unstruck + 1
         if self.ignored is not None:
             self.ignored = min(self.ignored, level)
             # A very soft entry may have no clear attack, but it does grow.
-            if struck or level > max(self.threshold, self.ignored + 10):
+            if struck or sounds and level > self.ignored + 10:
                 self.ignored = None
-        self.silent = 0 if level > self.threshold and self.ignored is None else self.silent + 1
+        self.silent = 0 if sounds and self.ignored is None else self.silent + 1
         playing = self.silent < REST
         self.since = self.since + 1 if playing else 0
         following.listen(sound * playing)
@@ -203,7 +213,7 @@ class Follower:
         if playing and not was_playing:
             following.enter()
         if not playing:
-            return Heard(following.place, 1.0, False, 0, 0.0, level, self._is_over(following.place))
+            return Heard(following.place, 1.0, False, 0, 0.0, level, self._is_over(following.place), self.faint < FAINT)
         place, speed, alike = following.judge()
         return Heard(place, speed, True, self.since, alike, level, self._is_over(place))
 
@@ -242,6 +252,8 @@ class Decision:
     level: float
     tuning: float = 0.0
     """By how many cents to raise the orchestra, to be in tune with the soloist."""
+    faint: bool = False
+    """The soloist seems to play, but too softly to be followed."""
 
 
 class Conductor:
@@ -307,13 +319,13 @@ class Conductor:
         self.orchestra = min(self.orchestra + self.speed, limit, len(self.score) - 1)
         if self.orchestra == limit:
             self.speed = 0.0
-        return Decision(now / RATE, self.speed, state, heard.position / RATE, heard.alike, heard.level)
+        return Decision(now / RATE, self.speed, state, heard.position / RATE, heard.alike, heard.level, faint=heard.faint)
 
 
 class Performance:
     """A soloist and an orchestra, from [start] seconds in the recording."""
 
-    def __init__(self, score: Score, model, start: float, threshold: float = -50.0, tuning: float | None = None):
+    def __init__(self, score: Score, model, start: float, threshold: float | None = None, tuning: float | None = None):
         """[tuning]: that of the soloist in cents, if known before."""
         self.score = score
         self.known_tuning = tuning
@@ -354,7 +366,7 @@ class Performance:
 
     def _tune(self, samples: torch.Tensor, heard: Heard):
         """Measures the soloist's tuning while they play. It takes a few seconds to be sure."""
-        if not heard.playing or heard.level < self.follower.threshold:
+        if not heard.playing or heard.level < self.follower.silence.limit:
             self.unmeasured = []
             return
         self.unmeasured.append(samples)
@@ -384,7 +396,7 @@ def obey(performance: Performance, command: dict):
     if "cue" in command:
         performance.cue()
     elif "threshold" in command:
-        performance.follower.threshold = command["threshold"]
+        performance.follower.silence.threshold = command["threshold"]
 
 
 def read_mono(path: Path) -> torch.Tensor:
@@ -399,7 +411,7 @@ def load_score(concert: Path, model) -> Score:
     return Score(read_mono(concert / "piano.wav"), model, read_mono(concert / "orchestra.wav"))
 
 
-def follow_sound(score: Score, model, live: torch.Tensor, start: float = 0.0, threshold: float = -50.0,
+def follow_sound(score: Score, model, live: torch.Tensor, start: float = 0.0, threshold: float | None = None,
                  tuning: float | None = None) -> list[Decision]:
     """Exactly what would happen live, as fast as the computer can. [start] in seconds."""
     performance = Performance(score, model, start, threshold, tuning)

@@ -202,10 +202,13 @@ class AccompanistTest {
             assertEquals("small", fresh.concert)
             waitFor("the recording") { fresh.orchestra != null }
             press(1369f, 26f)
+            shootOther("accompanist-automatic")
+            fresh.changeAutomatic(false)
+            repeat(2) { other.render(clock.also { clock += 16_000_000 }) }
             shootOther("accompanist-settings")
             // Near the right end of the first slider.
             val before = fresh.threshold
-            press(1330f, 173f)
+            press(1330f, 211f)
             assertTrue(fresh.threshold > before, "${fresh.threshold}")
         } finally {
             fresh.close()
@@ -242,14 +245,18 @@ class AccompanistTest {
         val near = SoloInput.Device("near: 1=2", mixer!!)
         val far = SoloInput.Device("far", mixer)
         state.choose(near)
+        assertTrue(state.automatic)
+        state.changeAutomatic(false)
         state.changeThreshold(-66.0)
         state.changeDelay(90)
         state.choose(far)
         assertEquals(-50.0 to 60, state.threshold to state.delay)
+        assertTrue(state.automatic)
         state.changeDelay(20)
         val next = Accompanist(files, CoroutineScope(uiThread), Python(repository))
         next.choose(near)
         assertEquals(-66.0 to 90, next.threshold to next.delay)
+        assertTrue(!next.automatic)
         next.choose(far)
         assertEquals(-50.0 to 20, next.threshold to next.delay)
     }

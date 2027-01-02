@@ -173,7 +173,11 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
         }
     }
 
-    /** Softer sound than this, in decibels, counts as silence. */
+    /** Whether the tracker finds out by itself what is silence. Otherwise [threshold] says it. */
+    var automatic by mutableStateOf(true)
+        private set
+
+    /** Softer sound than this, in decibels, counts as silence, unless that is [automatic]. */
     var threshold by mutableStateOf(USUAL_THRESHOLD)
         private set
 
@@ -243,6 +247,7 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
 
     private fun recallSettings(input: SoloInput?) {
         val device = (input as? SoloInput.Device)?.name
+        automatic = device == null || chosen.isAutomatic(device)
         threshold = device?.let(chosen::thresholdOf) ?: USUAL_THRESHOLD
         delay = device?.let(chosen::delayOf) ?: USUAL_DELAY
     }
@@ -419,7 +424,7 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
             soloist = { if (hearSoloist) soloGain * loudnessOf(Part.SOLOIST) else 0f },
         )
         if (hearing == Hearing.BOTH) hearing = Hearing.ORCHESTRA
-        duet = Duet(strings, keys, source, output, follower!!, start, threshold, { inTune }, loudness, { delay / 1000.0 }).also {
+        duet = Duet(strings, keys, source, output, follower!!, start, threshold.takeUnless { automatic }, { inTune }, loudness, { delay / 1000.0 }).also {
             it.onDecision = { made ->
                 scope.launch {
                     if (isAccompanying) {
@@ -466,7 +471,13 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
     fun changeThreshold(decibels: Double) {
         threshold = decibels.coerceIn(-80.0, -10.0)
         (input as? SoloInput.Device)?.let { chosen.setThreshold(it.name, threshold) }
-        if (isAccompanying) follower?.setThreshold(threshold)
+        if (isAccompanying && !automatic) follower?.setThreshold(threshold)
+    }
+
+    fun changeAutomatic(on: Boolean) {
+        automatic = on
+        (input as? SoloInput.Device)?.let { chosen.setAutomatic(it.name, on) }
+        if (isAccompanying) follower?.setThreshold(threshold.takeUnless { on })
     }
 
     fun changeDelay(milliseconds: Int) {

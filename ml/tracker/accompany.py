@@ -84,7 +84,7 @@ def main():
     parser.add_argument("solo", type=Path, help="sound of the soloist")
     parser.add_argument("concert", type=Path, help="folder with the separated recording that accompanies")
     parser.add_argument("--start", type=float, default=0.0, help="where the soloist begins, in seconds of the recording")
-    parser.add_argument("--threshold", type=float, default=-50.0)
+    parser.add_argument("--threshold", type=float, help="softer sound is silence, in decibels; found out if left out")
     parser.add_argument("--alignment", type=Path, help="seconds of the recording and of the solo that belong together")
     parser.add_argument("--swap", action="store_true", help="the columns of the alignment are the other way around")
     parser.add_argument("--keep-tuning", action="store_true", help="do not tune the orchestra to the soloist")

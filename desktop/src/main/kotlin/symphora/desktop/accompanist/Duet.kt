@@ -76,7 +76,7 @@ class Duet(
     private val output: Output,
     private val follower: FollowerProcess,
     private val start: Double,
-    private val threshold: Double,
+    private val threshold: Double?,
     private val inTune: () -> Boolean,
     private val loudness: Loudness,
     /** Seconds between playing a note and its arrival here, on top of what is known. */
