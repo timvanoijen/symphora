@@ -1,6 +1,8 @@
 package symphora.desktop.accompanist
 
 import java.io.File
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import symphora.desktop.slug
 
 /**
@@ -12,6 +14,15 @@ class ConcertFiles(val folder: File) {
 
     /** Which sound devices were chosen last. */
     val devices = File(folder, "data/accompanist.properties")
+
+    /** What the soloist writes about the reports of a session. `ml/tracker/sessions.py` writes and reads the rest. */
+    fun addNote(report: StoredReport, note: String) {
+        val line = buildJsonObject {
+            put("report", report.number)
+            put("note", note)
+        }
+        File(folder, "data/sessions/${report.session}/notes.jsonl").appendText("$line\n")
+    }
 
     fun list(): List<String> =
         concerts.listFiles { file -> File(file, "mix.wav").exists() }.orEmpty().map { it.name }.sorted()

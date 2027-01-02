@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,14 +38,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -75,6 +83,8 @@ object Look {
     val piano = Color(0xFF7D938F)
     val good = Color(0xFF8CC796)
     val warning = Color(0xFFEE8C80)
+    val alarm = Color(0xFFC0392F)
+    val confirmed = Color(0xFF3F7D4C)
 }
 
 @Composable
@@ -112,6 +122,40 @@ fun Action(
         Words(text, color = color, size = if (primary) 15.sp else 13.sp, strong = primary)
         if (hint != null) Words(hint, color = color.copy(alpha = 0.6f), size = 11.sp)
     }
+}
+
+/** As wide as the screen, to hit from the piano without looking for it. */
+@Composable
+fun BigAction(text: String, explanation: String, modifier: Modifier = Modifier, enabled: Boolean = true, color: Color = Look.alarm, onClick: () -> Unit) {
+    Column(
+        modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(14.dp))
+            .press(enabled, if (enabled) color else Look.raised, color.copy(alpha = 0.85f), onClick),
+        Arrangement.Center, Alignment.CenterHorizontally,
+    ) {
+        Words(text, color = if (enabled) Color.White else Look.soft, size = 22.sp, strong = true)
+        Words(explanation, color = if (enabled) Color.White.copy(alpha = 0.85f) else Look.soft)
+    }
+}
+
+/** A line of text. [onEnd] is called with true on Enter and with false on Escape. */
+@Composable
+fun TextLine(text: String, hint: String, onFocus: (Boolean) -> Unit, onEnd: (Boolean) -> Unit, onChange: (String) -> Unit) {
+    BasicTextField(
+        text, onChange,
+        Modifier.fillMaxWidth().onFocusChanged { onFocus(it.isFocused) }.onPreviewKeyEvent { event ->
+            val enter = event.key == Key.Enter || event.key == Key.NumPadEnter
+            val ends = enter || event.key == Key.Escape
+            if (ends && event.type == KeyEventType.KeyDown) onEnd(enter)
+            ends
+        },
+        textStyle = TextStyle(Look.text, 16.sp), singleLine = true, cursorBrush = SolidColor(Look.accent),
+        decorationBox = { field ->
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(Look.raised).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                if (text.isEmpty()) Words(hint, color = Look.soft, size = 16.sp)
+                field()
+            }
+        },
+    )
 }
 
 @Composable

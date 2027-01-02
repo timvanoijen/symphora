@@ -4,7 +4,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Properties
 
-/** Remembers in [file] which input and output were chosen, by name, for the next time the app is opened. */
+/** Remembers in [file] which input and output were chosen, by name, and other choices, for the next time the app is opened. */
 class ChosenDevices(private val file: File) {
     private val names = Properties()
 
@@ -25,6 +25,10 @@ class ChosenDevices(private val file: File) {
     var output: String?
         get() = names.getProperty("output")
         set(value) = save("output", value)
+
+    var reporting: Boolean
+        get() = names.getProperty("reporting") == "true"
+        set(value) = save("reporting", value.toString())
 
     private fun save(key: String, name: String?) {
         if (name == null) names.remove(key) else names.setProperty(key, name)

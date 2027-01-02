@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -89,8 +90,11 @@ class Decision(
     val tuning: Double = 0.0,
 )
 
+/** Where a report is: in which session, and its number there, from 0. */
+class StoredReport(val session: String, val number: Int)
+
 /** The running tracker for one concerto. */
-class FollowerProcess(private val python: Python, concert: File, onReady: (List<ClosedRange<Double>>) -> Unit, onFailure: (String) -> Unit) {
+class FollowerProcess(private val python: Python, concert: File, onReady: (List<ClosedRange<Double>>) -> Unit, onReported: (StoredReport?) -> Unit, onFailure: (String) -> Unit) {
     private class Sent(val session: Int, val time: Long)
 
     private val process = python.start(MODULE, concert.absolutePath)
@@ -107,6 +111,10 @@ class FollowerProcess(private val python: Python, concert: File, onReady: (List<
                 val answer = Json.parseToJsonElement(line).jsonObject
                 if (answer["ready"]?.jsonPrimitive?.boolean == true) {
                     onReady(answer.getValue("rests").jsonArray.map { it.jsonArray[0].jsonPrimitive.double..it.jsonArray[1].jsonPrimitive.double })
+                } else if ("reported" in answer) {
+                    onReported(
+                        if (answer.getValue("reported").jsonPrimitive.boolean) StoredReport(answer.getValue("session").jsonPrimitive.content, answer.getValue("number").jsonPrimitive.int) else null,
+                    )
                 } else {
                     // Answers come in the order of the questions.
                     val question = sent.remove()
@@ -140,6 +148,10 @@ class FollowerProcess(private val python: Python, concert: File, onReady: (List<
     /** The orchestra comes in now: after the cadenza or solo that is being played. */
     @Synchronized
     fun cue() = command("""{"cue": true}""")
+
+    /** Remembers with the session that something strange happened now, while [playhead] was heard. */
+    @Synchronized
+    fun report(playhead: Double) = command("""{"report": {"playhead": $playhead}}""")
 
     private fun command(json: String) {
         output.writeByte('c'.code)

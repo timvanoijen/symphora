@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import java.io.IOException
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,11 @@ enum class Part { ORCHESTRA, PIANO, SOLOIST }
 
 /** A moment of the live playing: when in the recording, and how loud from 0 to 1. */
 class Heard(val time: Double, val level: Float)
+
+/** The soloist reported something strange at [time] in the recording. */
+class Report(val time: Double, val place: StoredReport?) {
+    val stored get() = place != null
+}
 
 /** All state and actions of the accompanist. Everything runs on the UI thread, except where noted. */
 class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, private val python: Python = Python(files.folder)) {
@@ -116,6 +122,56 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
 
     /** The devices that were chosen last, also when they are not connected now. */
     private val chosen = ChosenDevices(files.devices)
+
+    /** Whether there is a button to report that something strange happens. */
+    var reporting by mutableStateOf(chosen.reporting)
+        private set
+
+    fun changeReporting(on: Boolean) {
+        reporting = on
+        chosen.reporting = on
+    }
+
+    /** A report belongs to the session that goes on, or else to the last one since the recording was opened. */
+    var canReport by mutableStateOf(false)
+        private set
+
+    /** What became of the last report. */
+    var report by mutableStateOf<Report?>(null)
+        private set
+
+    fun report() {
+        if (reporting && canReport) follower?.report(playhead)
+    }
+
+    /** The report about which the soloist may write a [note]. It is stored already. */
+    var explaining by mutableStateOf<Report?>(null)
+        private set
+    var note by mutableStateOf("")
+
+    /** While typing, keys are not shortcuts. */
+    var isTyping by mutableStateOf(false)
+
+    private fun reported(place: StoredReport?) {
+        finishNote()
+        report = Report(playhead, place)
+        if (place != null) explaining = report
+    }
+
+    /** Stores the note, if there is one, and closes the box. */
+    fun finishNote(keep: Boolean = true) {
+        val place = explaining?.place
+        val text = note.trim()
+        explaining = null
+        note = ""
+        isTyping = false
+        if (!keep || place == null || text.isEmpty()) return
+        try {
+            files.addNote(place, text)
+        } catch (e: IOException) {
+            message = "Your explanation could not be stored: ${e.message}"
+        }
+    }
 
     /** Softer sound than this, in decibels, counts as silence. */
     var threshold by mutableStateOf(-50.0)
@@ -245,6 +301,7 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
                     }
                 }
             },
+            onReported = { stored -> scope.launch { if (concert == name) reported(stored) } },
             onFailure = { problem ->
                 scope.launch {
                     if (concert == name) {
@@ -365,6 +422,8 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
             it.begin()
         }
         isAccompanying = true
+        canReport = true
+        report = null
     }
 
     fun stop() {
@@ -433,10 +492,13 @@ class Accompanist(val files: ConcertFiles, private val scope: CoroutineScope, pr
     }
 
     fun close() {
+        finishNote()
         stop()
         follower?.close()
         follower = null
         isTrackerReady = false
+        canReport = false
+        report = null
         orchestra = null
         piano = null
         rests = emptyList()

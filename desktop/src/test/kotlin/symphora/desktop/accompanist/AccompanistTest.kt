@@ -255,6 +255,36 @@ class AccompanistTest {
         shoot("accompanist")
         assertTrue(abs(decision.position - decision.soloist) < 0.3, "${decision.position} against ${decision.soloist}")
         assertTrue(abs(state.playhead - decision.position) < 0.4, "${state.playhead} against ${decision.position}")
+        assertTrue(!state.reporting, "only when it is turned on")
+        state.changeReporting(true)
+        frame()
+        shoot("accompanist-report")
+        click(700f, 670f)
+        waitFor("the report") { state.report != null }
+        shoot("accompanist-reported")
+        assertTrue(state.report!!.stored)
+        assertTrue(state.isAccompanying, "the music goes on")
+        val session = File(folder, "data/sessions").listFiles()!!.single()
+        assertTrue("playhead" in File(session, "reports.jsonl").readText())
+        assertTrue(Accompanist(files, CoroutineScope(uiThread), Python(repository)).reporting, "remembered")
+        // The keyboard is only taken when the box is clicked.
+        assertTrue(!state.isTyping)
+        click(400f, 570f)
+        assertTrue(state.isTyping)
+        state.note = "It was \"late\""
+        frame()
+        shoot("accompanist-note")
+        click(1320f, 570f)
+        assertEquals(null, state.explaining)
+        assertTrue(!state.isTyping)
+        val notes = File(session, "notes.jsonl")
+        assertEquals("""{"report":0,"note":"It was \"late\""}""", notes.readText().trim())
+        // Without an explanation it goes away by itself.
+        state.report()
+        waitFor("the box") { state.explaining != null }
+        waitFor("the box to close", 14) { state.explaining == null }
+        assertEquals(1, notes.readLines().size)
+        assertEquals(2, File(session, "reports.jsonl").readLines().size)
         state.stop()
     }
 

@@ -54,6 +54,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import symphora.desktop.clock
 import symphora.desktop.drawWave
 
@@ -82,8 +83,50 @@ fun AccompanistScreen(state: Accompanist, chooseConcert: () -> Unit, chooseSolo:
             }
             if (showSettings) SettingsPanel(state) { showSettings = false }
         }
+        if (state.explaining != null) Explanation(state)
+        if (state.orchestra != null && state.reporting) ReportButton(state)
         if (state.orchestra != null) Transport(state)
     }
+}
+
+/** Room to write what was strange. It goes away by itself, sooner when it is not touched. */
+@Composable
+private fun Explanation(state: Accompanist) {
+    val touched = state.isTyping || state.note.isNotEmpty()
+    LaunchedEffect(state.explaining, touched, state.note) {
+        delay(if (touched) 30_000 else 10_000)
+        state.finishNote()
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).clip(RoundedCornerShape(14.dp)).background(Look.surface).padding(12.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) {
+            TextLine(state.note, "What was strange at ${clock(state.explaining?.time ?: 0.0, 1.0)}? (optional)", { state.isTyping = it }, { state.finishNote(it) }) { state.note = it }
+        }
+        if (touched) Action("Save", hint = "Enter") { state.finishNote() }
+        else Action("No explanation") { state.finishNote(keep = false) }
+    }
+}
+
+/** For a while it tells that the report has been stored; it can be pressed again meanwhile. */
+@Composable
+private fun ReportButton(state: Accompanist) {
+    val report = state.report
+    var fresh by remember { mutableStateOf(false) }
+    LaunchedEffect(report) {
+        fresh = report != null
+        delay(4000)
+        fresh = false
+    }
+    val (text, explanation) = when {
+        !state.canReport -> "Report strange behaviour" to "Available once you have played with the orchestra"
+        report != null && fresh && report.stored -> "Stored, thank you" to "At ${clock(report.time, 1.0)}. Just play on, or press again for something else."
+        report != null && fresh -> "This could not be stored" to "The session is not being recorded. Is the disk full?"
+        else -> "Report strange behaviour" to if (state.isAccompanying) "Press when it happens, and just play on" else "About what you played last"
+    }
+    val stored = report != null && fresh && report.stored
+    BigAction(text, explanation, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), state.canReport, if (stored) Look.confirmed else Look.alarm) { state.report() }
 }
 
 @Composable
@@ -362,11 +405,12 @@ private fun Ruler(state: Accompanist, modifier: Modifier) {
 }
 
 fun shortcut(state: Accompanist, event: KeyEvent): Boolean {
-    if (event.type != KeyEventType.KeyDown) return false
+    if (state.isTyping || event.type != KeyEventType.KeyDown) return false
     when (event.key) {
         Key.Spacebar -> state.togglePlay()
         Key.Enter -> if (state.isAccompanying) state.stop() else state.accompany()
         Key.C -> state.cue()
+        Key.R -> state.report()
         Key.MoveHome -> state.startAt(0.0)
         Key.F -> state.zoom(0.0001)
         else -> return false

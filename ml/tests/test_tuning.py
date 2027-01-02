@@ -33,3 +33,9 @@ def test_the_soloists_tuning_becomes_known_while_playing():
     decisions = [performance.play(b) for b in live[: len(live) // STEP_SAMPLES * STEP_SAMPLES].reshape(-1, STEP_SAMPLES)]
     assert decisions[2 * RATE].tuning == 0
     assert abs(decisions[-1].tuning - 20) < 1
+
+
+def test_a_sound_with_very_few_partials_has_a_tuning():
+    time = torch.arange(20 * 16384) / 44100
+    assert abs(tuning_of(torch.sin(2 * torch.pi * 440 * time)).cents) < 1
+    assert tuning_of(torch.sin(2 * torch.pi * 440 * time) * torch.exp(-6 * (time % 0.25))).cents == pytest.approx(0, abs=5)

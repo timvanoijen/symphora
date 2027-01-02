@@ -30,6 +30,7 @@ private val shortcuts = listOf(
     "Enter" to "Accompany me, or stop",
     "Space" to "Listen, or stop",
     "C" to "Orchestra in!",
+    "R" to "Report a problem, if that is on",
     "Home" to "Start at the beginning",
     "F" to "Show the whole recording",
     "Click" to "Choose where to start",
@@ -62,6 +63,11 @@ fun SettingsPanel(state: Accompanist, close: () -> Unit) {
                 if (cents == null || !state.inTune) "With a microphone, this starts after some seconds of playing."
                 else "Now ${if (cents > 0) "+" else ""}$cents hundredths of a semitone.",
             )
+        }
+        Divider()
+        Section("Finding problems") {
+            Switch("Show a report button", state.reporting, state::changeReporting)
+            Explanation("A large red button. Press it when the orchestra does something strange: the moment is stored with the recording of your playing, to be looked into later. You can add a few words about it, but need not.")
         }
         Divider()
         Section("Keys and mouse", initially = false) {

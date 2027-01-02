@@ -18,7 +18,7 @@ import numpy as np
 import soundfile
 import torch
 
-from tracker import generations
+from tracker import generations, sessions
 from tracker.controller import CHOSEN, FASTEST, MOST_CHANGE, PATIENCE, Settings
 from tracker.data import NOTES, PIANO, RATE
 from tracker.features import FINE_RATE, Ear, features
@@ -376,6 +376,14 @@ class Performance:
         self.likeness = 1.0
 
 
+def obey(performance: Performance, command: dict):
+    """What the soloist asks for while playing."""
+    if "cue" in command:
+        performance.cue()
+    elif "threshold" in command:
+        performance.follower.threshold = command["threshold"]
+
+
 def read_mono(path: Path) -> torch.Tensor:
     sound, rate = soundfile.read(path, dtype="float32", always_2d=True)
     assert rate == SOUND_RATE, f"{path} has {rate} samples per second"
@@ -406,23 +414,31 @@ def main():
     say = lambda message: print(json.dumps(message), flush=True)
     say({"ready": True, "rests": score.rests(), "cadenzas": [(a / RATE, b / RATE) for a, b in score.cadenzas], "tuning": score.tuning})
     source = sys.stdin.buffer
-    performance = None
+    performance = recorder = None
+    # Next to the folder with all concertos, so that tests keep theirs apart.
+    folder = options.concert.resolve().parent.parent / "sessions"
     # A block may be preceded by a command: a line of JSON of its own.
     while kind := source.read(1):
         if kind == b"c":
             command = json.loads(source.readline())
             if "start" in command:
                 performance = Performance(score, model, command["start"], command["threshold"], command.get("tuning"))
-            elif "cue" in command:
-                performance.cue()
+                if recorder:
+                    recorder.close()
+                recorder = sessions.Recorder(folder, options.concert.name, generations.current(), command)
+            elif "report" in command:
+                say(recorder.report(command["report"]) if recorder else {"reported": False})
             elif performance:
-                performance.follower.threshold = command["threshold"]
+                obey(performance, command)
+                recorder.command(command)
         elif kind == b"s":
             block = source.read(2 * STEP_SAMPLES)
             if len(block) < 2 * STEP_SAMPLES:
                 break
             samples = torch.from_numpy(np.frombuffer(block, "<i2").astype(np.float32) / 32768)
-            say(asdict(performance.play(samples)))
+            decision = asdict(performance.play(samples))
+            say(decision)
+            recorder.heard(block, decision)
 
 
 if __name__ == "__main__":

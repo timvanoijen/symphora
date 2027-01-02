@@ -38,7 +38,8 @@ class Tuning:
         # Between the frequencies of the spectrum: the top of a parabola through three points.
         a, b, c = (torch.log(part.gather(1, index) + 1e-9) for part in (before, inside, after))
         frequency = (index + self.first + 0.5 * (a - c) / (a - 2 * b + c - 1e-9)) * self.rate / SIZE
-        angle = 2 * math.pi * 12 * torch.log2(frequency / 440)
+        # Where there are fewer peaks, the rest is not a number. It has no weight, but would spoil the sum.
+        angle = 2 * math.pi * 12 * torch.log2(frequency / 440).nan_to_num(0, 0, 0)
         # Square root: otherwise a few loud notes decide everything.
         weight = strength.sqrt() * (strength > 0.05 * strength[:, :1]) * (strength > 1e-3 * SIZE / 4)
         self.x += float((weight * angle.cos()).sum())
